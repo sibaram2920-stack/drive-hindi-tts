@@ -1,0 +1,16 @@
+# Secrets & local-only files (NEVER commit these)
+control.html
+credentials.json
+token.json
+client_secret*.json
+.env
+.env.*
+
+# Python & temp artifacts
+__pycache__/
+*.py[cod]
+*.mp3
+*.part
+*.tmp
+.venv/
+venv/

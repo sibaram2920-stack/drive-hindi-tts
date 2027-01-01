@@ -1,0 +1,664 @@
+"""Cloud batch converter: Google Drive .txt novel chapters -> Hindi .mp3 via edge-tts.
+
+Designed to run 100% in GitHub Actions (ubuntu-latest) with:
+- OAuth 2.0 refresh token loaded from DRIVE_TOKEN_JSON env var
+- Full pagination for 1,000+ / 5,000+ Drive files
+- Recursive subfolder scanning (supports both flat folders and <Novel>/Chapter X.txt)
+- Natural chapter sorting (Chapter 1, 2, 10 — not 1, 10, 2)
+- Duplicate prevention + skipping partial/temp/0-byte/merged-range files
+- Text cleaning compatible with Novel Explainer chapters
+- Word-boundary chunking (4,500 chars) + exponential backoff retry logic
+- Immediate deletion of temporary local .mp3/.part files after upload
+- Clean 5.5-hour safe execution timer before GitHub Actions' 6-hour hard timeout
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+import edge_tts
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+
+# ==========================================
+# --- CONFIGURATION ---
+# ==========================================
+
+SCOPES = ["https://www.googleapis.com/auth/drive"]
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+DEFAULT_VOICE = "hi-IN-MadhurNeural"
+DEFAULT_RATE = "+12%"  # Matches Colab Hindi speed 112 (100 = +0%)
+MAX_SAFE_RUNTIME_SECONDS = int(5.5 * 60 * 60)  # 5.5 hours
+MAX_CHUNK_CHARS = 4500
+TTS_RETRY_DELAYS = (2, 5, 12, 20)
+DRIVE_RETRY_DELAYS = (2, 5, 10, 20)
+SHUTDOWN_BUFFER_SECONDS = 30  # Reserve time to clean up and exit cleanly
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+log = logging.getLogger("drive-tts")
+
+
+@dataclass(frozen=True)
+class ChapterTask:
+    file_id: str
+    file_name: str
+    base_name: str
+    rel_folder: str  # "" for root, or "NovelA/Sub"
+    audio_folder_id: str
+
+
+# ==========================================
+# --- HELPER FUNCTIONS ---
+# ==========================================
+
+
+def natural_sort_key(text: str) -> List[object]:
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", text)]
+
+
+def is_temp_chunk_file(filename: str) -> bool:
+    """Matches partial/temp chunk files (.tmp, .part, _p0.mp3, .tmp_p1.mp3, etc.)."""
+    f_low = os.path.basename(filename).lower()
+    return bool(re.search(r"(\.tmp(?:_p\d+)?(?:\.mp3|\.part)?|_p\d+\.(?:mp3|part)|\.part)$", f_low))
+
+
+def extract_chapter_num(name: str) -> Optional[int]:
+    stem = os.path.splitext(os.path.basename(name))[0]
+    nums = re.findall(r"\d+", stem)
+    return int(nums[0]) if nums else None
+
+
+def normalize_rate(raw_rate: str) -> str:
+    """Accepts '+12%', '-5%', '112' (Colab 100=normal), or empty string."""
+    val = (raw_rate or "").strip()
+    if not val:
+        return DEFAULT_RATE
+    if val.endswith("%"):
+        num_part = val[:-1].strip()
+        if re.fullmatch(r"[+-]?\d+", num_part):
+            return f"{int(num_part):+d}%"
+        return DEFAULT_RATE
+    if re.fullmatch(r"[+-]\d+", val):
+        return f"{int(val):+d}%"
+    if val.isdigit():
+        # Treat Colab-style 50..200 slider values (100 = normal)
+        slider = int(val)
+        return f"{slider - 100:+d}%"
+    return DEFAULT_RATE
+
+
+def clean_chapter_text(raw_text: str) -> str:
+    """Cleans chapter text using the same rules as the Colab batch processor."""
+    text = raw_text.strip()
+    text = (
+        text.replace("novelxplianer", "Novel Explainer")
+        .replace("Novelxplianer", "Novel Explainer")
+        .replace("|", " ")
+        .replace("_", " ")
+        .replace("-", " ")
+    )
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def split_text_chunks(text: str, max_chars: int = MAX_CHUNK_CHARS) -> List[str]:
+    """Splits text on word boundaries into chunks <= max_chars."""
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: List[str] = []
+    current: List[str] = []
+    current_len = 0
+
+    for word in text.split():
+        add_len = len(word) + (1 if current else 0)
+        if current and current_len + add_len > max_chars:
+            chunks.append(" ".join(current))
+            current = [word]
+            current_len = len(word)
+        else:
+            current.append(word)
+            current_len += add_len
+
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+
+def extract_folder_id(raw_value: str) -> str:
+    """Accepts either a raw Drive folder ID or a full Drive folder URL."""
+    val = (raw_value or "").strip()
+    if not val:
+        return ""
+    match = re.search(r"/folders/([a-zA-Z0-9_-]+)", val)
+    if match:
+        return match.group(1)
+    match = re.search(r"[?&]id=([a-zA-Z0-9_-]+)", val)
+    if match:
+        return match.group(1)
+    return val
+
+
+def format_duration(seconds: float) -> str:
+    total = max(0, int(seconds))
+    h = total // 3600
+    m = (total % 3600) // 60
+    s = total % 60
+    if h > 0:
+        return f"{h}h {m}m {s}s"
+    return f"{m}m {s}s"
+
+
+def is_retryable_http_error(exc: Exception) -> bool:
+    if isinstance(exc, HttpError):
+        return exc.resp.status in {408, 429, 500, 502, 503, 504}
+    return isinstance(exc, (OSError, ConnectionError, TimeoutError))
+
+
+# ==========================================
+# --- GOOGLE DRIVE CLIENT ---
+# ==========================================
+
+
+def load_drive_credentials() -> Credentials:
+    raw = os.environ.get("DRIVE_TOKEN_JSON", "").strip()
+    if not raw:
+        raise RuntimeError("Missing required environment variable: DRIVE_TOKEN_JSON")
+
+    try:
+        token_info = json.loads(raw)
+    except json.JSONDecodeError:
+        # Also allow base64-encoded token.json if someone stored it that way
+        decoded = base64.b64decode(raw).decode("utf-8")
+        token_info = json.loads(decoded)
+
+    creds = Credentials.from_authorized_user_info(token_info, SCOPES)
+    if not creds.valid:
+        if creds.refresh_token:
+            log.info("Access token expired or missing — refreshing via refresh_token...")
+            creds.refresh(Request())
+            log.info("Google Drive OAuth token refreshed successfully.")
+        else:
+            raise RuntimeError(
+                "DRIVE_TOKEN_JSON is invalid and has no refresh_token. "
+                "Re-run generate_token.py locally and update the GitHub secret."
+            )
+    return creds
+
+
+def build_drive_service(creds: Credentials):
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
+
+
+def drive_call_with_retry(fn, label: str):
+    last_err: Optional[Exception] = None
+    for attempt in range(len(DRIVE_RETRY_DELAYS) + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            last_err = exc
+            if not is_retryable_http_error(exc) or attempt >= len(DRIVE_RETRY_DELAYS):
+                raise
+            delay = DRIVE_RETRY_DELAYS[attempt]
+            log.warning("Drive API transient error on %s (retry %d/%d in %ds): %s", label, attempt + 1, len(DRIVE_RETRY_DELAYS), delay, exc)
+            time.sleep(delay)
+    raise last_err  # pragma: no cover
+
+
+def list_children(service, folder_id: str) -> List[dict]:
+    """Lists ALL non-trashed children inside a Drive folder with full pagination."""
+    items: List[dict] = []
+    page_token: Optional[str] = None
+    query = f"'{folder_id}' in parents and trashed = false"
+
+    while True:
+        def _execute():
+            return (
+                service.files()
+                .list(
+                    q=query,
+                    pageSize=1000,
+                    fields="nextPageToken, files(id, name, mimeType, size)",
+                    pageToken=page_token,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+
+        resp = drive_call_with_retry(_execute, f"list_children({folder_id})")
+        items.extend(resp.get("files", []))
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+    return items
+
+
+def find_or_create_subfolder(service, parent_id: str, name: str, cache: Dict[Tuple[str, str], str]) -> str:
+    key = (parent_id, name)
+    if key in cache:
+        return cache[key]
+
+    safe_name = name.replace("\\", "\\\\").replace("'", "\\'")
+    query = (
+        f"'{parent_id}' in parents and name = '{safe_name}' "
+        f"and mimeType = '{FOLDER_MIME}' and trashed = false"
+    )
+
+    def _find():
+        return (
+            service.files()
+            .list(
+                q=query,
+                pageSize=10,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+
+    existing = drive_call_with_retry(_find, f"find_folder({name})").get("files", [])
+    if existing:
+        folder_id = existing[0]["id"]
+    else:
+        def _create():
+            return (
+                service.files()
+                .create(
+                    body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]},
+                    fields="id",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+
+        folder_id = drive_call_with_retry(_create, f"create_folder({name})")["id"]
+        log.info("Created Drive subfolder '%s' (id=%s)", name, folder_id)
+
+    cache[key] = folder_id
+    return folder_id
+
+
+def scan_existing_audio(service, audio_root_id: str) -> Tuple[Dict[str, Set[str]], Dict[str, List[Tuple[int, int]]], Dict[Tuple[str, str], str]]:
+    """Scans AUDIO_FOLDER_ID recursively for finished (>0 byte) MP3s and merged ranges."""
+    existing_mp3s: Dict[str, Set[str]] = {}
+    merged_ranges: Dict[str, List[Tuple[int, int]]] = {}
+    folder_cache: Dict[Tuple[str, str], str] = {}
+
+    def _walk(folder_id: str, rel_folder: str) -> None:
+        children = list_children(service, folder_id)
+        for item in children:
+            name = item["name"]
+            mime = item["mimeType"]
+            if mime == FOLDER_MIME:
+                folder_cache[(folder_id, name)] = item["id"]
+                child_rel = f"{rel_folder}/{name}" if rel_folder else name
+                _walk(item["id"], child_rel)
+                continue
+
+            if not name.lower().endswith(".mp3") or is_temp_chunk_file(name):
+                continue
+
+            size_val = int(item.get("size", 0) or 0)
+            if size_val <= 0:
+                continue
+
+            # Track valid MP3 base names (case-insensitive for reliable duplicate detection)
+            logical_folder = rel_folder
+            if rel_folder.endswith("/merge_audio") or rel_folder == "merge_audio":
+                parent_rel = rel_folder.rsplit("/", 1)[0] if "/" in rel_folder else ""
+                range_nums = [int(n) for n in re.findall(r"\d+", name)]
+                if len(range_nums) >= 2:
+                    merged_ranges.setdefault(parent_rel, []).append((range_nums[0], range_nums[1]))
+                continue
+
+            existing_mp3s.setdefault(logical_folder, set()).add(os.path.splitext(name)[0].lower())
+
+    _walk(audio_root_id, "")
+    return existing_mp3s, merged_ranges, folder_cache
+
+
+def is_covered_by_merge(base_name: str, rel_folder: str, merged_ranges: Dict[str, List[Tuple[int, int]]]) -> bool:
+    ch_num = extract_chapter_num(base_name)
+    if ch_num is None:
+        return False
+    for check_folder in (rel_folder, ""):
+        for start_num, end_num in merged_ranges.get(check_folder, []):
+            if start_num <= ch_num <= end_num:
+                return True
+    return False
+
+
+def scan_txt_files(
+    service,
+    txt_root_id: str,
+    audio_root_id: str,
+    folder_cache: Dict[Tuple[str, str], str],
+    existing_mp3s: Dict[str, Set[str]],
+    merged_ranges: Dict[str, List[Tuple[int, int]]],
+) -> Tuple[List[ChapterTask], int, int]:
+    """Recursively collects all .txt files, sorts naturally, and filters already converted chapters."""
+    raw_tasks: List[Tuple[str, str, str, str]] = []  # (rel_folder, file_name, file_id, base_name)
+
+    def _walk(folder_id: str, rel_folder: str) -> None:
+        for item in list_children(service, folder_id):
+            name = item["name"]
+            if item["mimeType"] == FOLDER_MIME:
+                child_rel = f"{rel_folder}/{name}" if rel_folder else name
+                _walk(item["id"], child_rel)
+            elif name.lower().endswith(".txt"):
+                raw_tasks.append((rel_folder, name, item["id"], os.path.splitext(name)[0]))
+
+    _walk(txt_root_id, "")
+    raw_tasks.sort(key=lambda t: (natural_sort_key(t[0]), natural_sort_key(t[1])))
+
+    pending: List[ChapterTask] = []
+    skipped = 0
+
+    for rel_folder, file_name, file_id, base_name in raw_tasks:
+        existing_set = existing_mp3s.get(rel_folder, set())
+        if base_name.lower() in existing_set or is_covered_by_merge(base_name, rel_folder, merged_ranges):
+            skipped += 1
+            continue
+        pending.append(
+            ChapterTask(
+                file_id=file_id,
+                file_name=file_name,
+                base_name=base_name,
+                rel_folder=rel_folder,
+                audio_folder_id=audio_root_id,  # Resolved lazily when uploading so empty folders aren't created
+            )
+        )
+
+    return pending, len(raw_tasks), skipped
+
+
+def download_txt_to_memory(service, file_id: str) -> str:
+    """Downloads a Drive .txt file directly into memory and decodes UTF-8 safely."""
+    def _download() -> bytes:
+        request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+        buf = io.BytesIO()
+        downloader = MediaIoBaseDownload(buf, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        return buf.getvalue()
+
+    raw_bytes = drive_call_with_retry(_download, f"download({file_id})")
+    try:
+        return raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw_bytes.decode("utf-8", errors="replace")
+
+
+def upload_mp3_file(service, local_path: Path, file_name: str, parent_folder_id: str) -> str:
+    """Uploads a finished MP3 file to Drive with retry backoff."""
+    def _upload() -> str:
+        media = MediaFileUpload(str(local_path), mimetype="audio/mpeg", resumable=True)
+        created = (
+            service.files()
+            .create(
+                body={"name": file_name, "parents": [parent_folder_id]},
+                media_body=media,
+                fields="id, size",
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        return created["id"]
+
+    return drive_call_with_retry(_upload, f"upload({file_name})")
+
+
+def resolve_audio_folder_id(
+    service,
+    audio_root_id: str,
+    rel_folder: str,
+    folder_cache: Dict[Tuple[str, str], str],
+) -> str:
+    if not rel_folder:
+        return audio_root_id
+    current_id = audio_root_id
+    for segment in rel_folder.split("/"):
+        if segment:
+            current_id = find_or_create_subfolder(service, current_id, segment, folder_cache)
+    return current_id
+
+
+# ==========================================
+# --- EDGE-TTS SYNTHESIS ---
+# ==========================================
+
+
+async def fetch_tts_chunk(
+    text: str,
+    voice: str,
+    rate: str,
+    out_file: Path,
+    chunk_sem: asyncio.Semaphore,
+) -> None:
+    last_err: Optional[Exception] = None
+    for attempt in range(len(TTS_RETRY_DELAYS) + 1):
+        try:
+            async with chunk_sem:
+                comm = edge_tts.Communicate(text, voice, rate=rate)
+                await comm.save(str(out_file))
+            if out_file.exists() and out_file.stat().st_size > 0:
+                return
+            raise OSError(f"edge-tts produced empty file: {out_file.name}")
+        except Exception as exc:
+            last_err = exc
+            if out_file.exists():
+                try:
+                    out_file.unlink()
+                except OSError:
+                    pass
+            if attempt < len(TTS_RETRY_DELAYS):
+                delay = TTS_RETRY_DELAYS[attempt]
+                log.warning(
+                    "TTS chunk error (retry %d/%d in %ds): %s",
+                    attempt + 1,
+                    len(TTS_RETRY_DELAYS),
+                    delay,
+                    str(exc)[:140],
+                )
+                await asyncio.sleep(delay)
+    raise last_err  # pragma: no cover
+
+
+async def synthesize_chapter_to_mp3(
+    text: str,
+    voice: str,
+    rate: str,
+    final_mp3_path: Path,
+    chunk_concurrency: int,
+) -> None:
+    """Converts cleaned chapter text to a single local MP3 using word-boundary chunking."""
+    chunks = split_text_chunks(text, MAX_CHUNK_CHARS)
+    chunk_sem = asyncio.Semaphore(max(1, chunk_concurrency))
+
+    if len(chunks) == 1:
+        await fetch_tts_chunk(chunks[0], voice, rate, final_mp3_path, chunk_sem)
+        return
+
+    part_files = [final_mp3_path.with_name(f"{final_mp3_path.stem}_p{i}.part") for i in range(len(chunks))]
+    try:
+        await asyncio.gather(
+            *(fetch_tts_chunk(chunk_text, voice, rate, part_files[i], chunk_sem) for i, chunk_text in enumerate(chunks))
+        )
+
+        with open(final_mp3_path, "wb") as outfile:
+            for part_file in part_files:
+                with open(part_file, "rb") as infile:
+                    shutil.copyfileobj(infile, outfile, length=1024 * 1024)
+    finally:
+        for part_file in part_files:
+            if part_file.exists():
+                try:
+                    part_file.unlink()
+                except OSError:
+                    pass
+
+
+# ==========================================
+# --- MAIN RUNNER ---
+# ==========================================
+
+
+def main() -> int:
+    start_time = time.monotonic()
+
+    txt_folder_id = extract_folder_id(os.environ.get("TXT_FOLDER_ID", ""))
+    audio_folder_id = extract_folder_id(os.environ.get("AUDIO_FOLDER_ID", ""))
+    voice = os.environ.get("VOICE", DEFAULT_VOICE).strip() or DEFAULT_VOICE
+    rate = normalize_rate(os.environ.get("RATE", DEFAULT_RATE))
+
+    try:
+        chunk_concurrency = max(1, int(os.environ.get("TTS_CONCURRENCY", "10")))
+    except ValueError:
+        chunk_concurrency = 10
+
+    try:
+        max_runtime = int(float(os.environ.get("MAX_RUNTIME_SECONDS", str(MAX_SAFE_RUNTIME_SECONDS))))
+    except ValueError:
+        max_runtime = MAX_SAFE_RUNTIME_SECONDS
+
+    if not txt_folder_id:
+        log.error("Missing required environment variable: TXT_FOLDER_ID")
+        return 1
+    if not audio_folder_id:
+        log.error("Missing required environment variable: AUDIO_FOLDER_ID")
+        return 1
+
+    log.info("=========================================================")
+    log.info("Cloud Hindi Audiobook Converter (edge-tts + Google Drive)")
+    log.info("Voice: %s | Rate: %s | Chunk Concurrency: %d", voice, rate, chunk_concurrency)
+    log.info("Safe runtime limit: %s", format_duration(max_runtime))
+    log.info("=========================================================")
+
+    try:
+        creds = load_drive_credentials()
+        service = build_drive_service(creds)
+    except Exception as exc:
+        log.error("Google Drive authentication failed: %s", exc)
+        return 1
+
+    log.info("Scanning existing MP3 files in AUDIO_FOLDER_ID...")
+    existing_mp3s, merged_ranges, folder_cache = scan_existing_audio(service, audio_folder_id)
+    total_existing = sum(len(s) for s in existing_mp3s.values())
+    log.info("Found %d existing finished MP3 file(s) across %d folder(s).", total_existing, len(existing_mp3s))
+
+    log.info("Scanning .txt chapters in TXT_FOLDER_ID...")
+    pending, total_txt, skipped = scan_txt_files(
+        service,
+        txt_folder_id,
+        audio_folder_id,
+        folder_cache,
+        existing_mp3s,
+        merged_ranges,
+    )
+    log.info("Scan complete: %d total .txt | %d already done (skipped) | %d pending.", total_txt, skipped, len(pending))
+
+    if not pending:
+        log.info("All chapters are already converted! Nothing to do.")
+        return 0
+
+    converted = 0
+    empty_skipped = 0
+    failed = 0
+    stopped_early = False
+
+    with tempfile.TemporaryDirectory(prefix="drive_tts_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+
+        for idx, task in enumerate(pending, start=1):
+            elapsed = time.monotonic() - start_time
+            if elapsed >= max_runtime - SHUTDOWN_BUFFER_SECONDS:
+                log.info(
+                    "Reached 5.5-hour safe runtime limit (%s elapsed). Stopping cleanly; next scheduled run will resume.",
+                    format_duration(elapsed),
+                )
+                stopped_early = True
+                break
+
+            label = f"{task.rel_folder}/{task.file_name}" if task.rel_folder else task.file_name
+            log.info("[%d/%d] Processing: %s", idx, len(pending), label)
+
+            local_mp3 = tmp_root / f"chapter_{idx}.mp3"
+            try:
+                raw_text = download_txt_to_memory(service, task.file_id)
+                cleaned_text = clean_chapter_text(raw_text)
+                if not cleaned_text:
+                    log.warning("  -> Skipping empty chapter: %s", label)
+                    empty_skipped += 1
+                    continue
+
+                t0 = time.monotonic()
+                asyncio.run(synthesize_chapter_to_mp3(cleaned_text, voice, rate, local_mp3, chunk_concurrency))
+
+                if not local_mp3.exists() or local_mp3.stat().st_size == 0:
+                    raise RuntimeError("Generated MP3 file is missing or 0 bytes.")
+
+                size_kb = local_mp3.stat().st_size / 1024.0
+                target_folder_id = resolve_audio_folder_id(service, audio_folder_id, task.rel_folder, folder_cache)
+                out_name = f"{task.base_name}.mp3"
+                upload_mp3_file(service, local_mp3, out_name, target_folder_id)
+
+                existing_mp3s.setdefault(task.rel_folder, set()).add(task.base_name.lower())
+                converted += 1
+                log.info(
+                    "  -> Uploaded '%s' (%.1f KB) in %.1fs",
+                    out_name,
+                    size_kb,
+                    time.monotonic() - t0,
+                )
+            except Exception as exc:
+                failed += 1
+                log.error("  -> FAILED '%s': %s", label, exc)
+            finally:
+                # Always remove local temporary MP3 immediately to keep runner disk clean
+                if local_mp3.exists():
+                    try:
+                        local_mp3.unlink()
+                    except OSError:
+                        pass
+
+    total_elapsed = format_duration(time.monotonic() - start_time)
+    log.info("=========================================================")
+    log.info(
+        "Run summary | Elapsed: %s | Converted: %d | Empty skipped: %d | Already done: %d | Failed: %d | Stopped early (5.5h timer): %s",
+        total_elapsed,
+        converted,
+        empty_skipped,
+        skipped,
+        failed,
+        "YES" if stopped_early else "NO",
+    )
+    log.info("=========================================================")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
