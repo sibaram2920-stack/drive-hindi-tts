@@ -1,0 +1,102 @@
+name: Cloud Drive Tools (Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Tool action to execute"
+        required: true
+        type: choice
+        default: "scan"
+        options:
+          - scan
+          - clean_dupes
+          - clean_chunks
+          - merge
+          - delete_audio
+          - move_merged
+          - zip
+      txt_folder_id:
+        description: "Optional override: Google Drive TXT folder ID (or URL)"
+        required: false
+        type: string
+        default: ""
+      audio_folder_id:
+        description: "Optional override: Google Drive Audio output folder ID (or URL)"
+        required: false
+        type: string
+        default: ""
+      target_folder:
+        description: "Subfolder filter (e.g., all or exact novel folder name)"
+        required: false
+        type: string
+        default: "all"
+      chapter_range:
+        description: "Chapter range (e.g., all or 1-100)"
+        required: false
+        type: string
+        default: "all"
+      merge_dest:
+        description: "Destination subfolder for Merge (Telegram / YouTube1 / YouTube2)"
+        required: false
+        type: string
+        default: "Telegram"
+      merge_chunk_size:
+        description: "Chapters per merged MP3 file"
+        required: false
+        type: string
+        default: "5"
+
+concurrency:
+  group: drive-hindi-tts-tools
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  tool:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Drive tool task
+        env:
+          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
+          TXT_FOLDER_ID: ${{ inputs.txt_folder_id != '' && inputs.txt_folder_id || secrets.TXT_FOLDER_ID }}
+          AUDIO_FOLDER_ID: ${{ inputs.audio_folder_id != '' && inputs.audio_folder_id || secrets.AUDIO_FOLDER_ID }}
+          TASK: ${{ inputs.task }}
+          TARGET_FOLDER: ${{ inputs.target_folder != '' && inputs.target_folder || 'all' }}
+          CHAPTER_RANGE: ${{ inputs.chapter_range != '' && inputs.chapter_range || 'all' }}
+          MERGE_DEST: ${{ inputs.merge_dest != '' && inputs.merge_dest || 'Telegram' }}
+          MERGE_CHUNK_SIZE: ${{ inputs.merge_chunk_size != '' && inputs.merge_chunk_size || '5' }}
+        run: python -u main.py
+
+      - name: Publish live output report to status branch
+        if: always()
+        run: |
+          if [ -f output_report.json ]; then
+            cp output_report.json /tmp/output_report.json
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git fetch origin status 2>/dev/null && git checkout -B status origin/status || git checkout --orphan status
+            git rm -rf . >/dev/null 2>&1 || true
+            cp /tmp/output_report.json output.json
+            git add output.json
+            git commit -m "Update cloud output report" || true
+            git push -f origin status
+          fi
