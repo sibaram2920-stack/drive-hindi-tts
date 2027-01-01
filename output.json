@@ -1,14 +1,14 @@
 {
   "task": "scan",
-  "updated_at": "2027-01-01T16:18:57.469856+00:00",
-  "summary": "Scan complete: 286 TXT | 118 Completed | 168 Pending",
+  "updated_at": "2027-01-01T16:24:34.788472+00:00",
+  "summary": "Scan complete: 286 TXT | 129 Completed | 157 Pending",
   "rows": [
     {
       "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
       "txt": 286,
-      "mp3": 118,
-      "done": 118,
-      "pending": 168
+      "mp3": 129,
+      "done": 129,
+      "pending": 157
     }
   ],
   "notes": []
