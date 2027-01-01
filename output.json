@@ -1,0 +1,57 @@
+{
+  "task": "scan",
+  "updated_at": "2027-01-01T15:49:36.047639+00:00",
+  "summary": "Scan complete: 286 TXT | 70 Completed | 216 Pending",
+  "rows": [
+    {
+      "folder": "Getting a Growth System at 30",
+      "txt": 0,
+      "mp3": 2,
+      "done": 0,
+      "pending": 0
+    },
+    {
+      "folder": "I Am The Clone Of A Death Row Inmate",
+      "txt": 0,
+      "mp3": 182,
+      "done": 0,
+      "pending": 0
+    },
+    {
+      "folder": "I found a bargain in the antique market, starting with a 100,000x profit.",
+      "txt": 0,
+      "mp3": 160,
+      "done": 0,
+      "pending": 0
+    },
+    {
+      "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
+      "txt": 286,
+      "mp3": 70,
+      "done": 70,
+      "pending": 216
+    },
+    {
+      "folder": "Is the Five Spiritual Roots Cultivation Slow_ I have a hundred times the space for elixirs",
+      "txt": 0,
+      "mp3": 307,
+      "done": 0,
+      "pending": 0
+    },
+    {
+      "folder": "Limitless Copy System",
+      "txt": 0,
+      "mp3": 18,
+      "done": 0,
+      "pending": 0
+    },
+    {
+      "folder": "Mobile City Farming Guide",
+      "txt": 0,
+      "mp3": 84,
+      "done": 0,
+      "pending": 0
+    }
+  ],
+  "notes": []
+}
