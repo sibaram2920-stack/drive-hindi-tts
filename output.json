@@ -1,7 +1,7 @@
 {
   "task": "scan",
-  "updated_at": "2027-01-01T16:06:32.368950+00:00",
-  "summary": "Scan complete: 286 TXT | 95 Completed | 191 Pending",
+  "updated_at": "2027-01-01T16:15:39.371619+00:00",
+  "summary": "Scan complete: 286 TXT | 115 Completed | 171 Pending",
   "rows": [
     {
       "folder": "Getting a Growth System at 30",
@@ -27,9 +27,9 @@
     {
       "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
       "txt": 286,
-      "mp3": 95,
-      "done": 95,
-      "pending": 191
+      "mp3": 115,
+      "done": 115,
+      "pending": 171
     },
     {
       "folder": "Is the Five Spiritual Roots Cultivation Slow_ I have a hundred times the space for elixirs",
