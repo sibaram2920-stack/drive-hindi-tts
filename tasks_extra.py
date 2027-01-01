@@ -479,3 +479,156 @@ def run_zip_task(service, audio_id: str, target_folder: str, helpers: dict) -> i
     write_summary(f"### Zip to Google Drive\nUploaded **{created}** ZIP file(s) to `Zipped_Backups`.")
     write_report("zip", f"Uploaded {created} ZIP archive(s) to Zipped_Backups.")
     return 0
+
+
+def run_extract_zip_task(
+    service,
+    txt_id: str,
+    audio_id: str,
+    zip_password: str,
+    helpers: dict,
+) -> int:
+    """Extracts ZIP files from <EN_AI_Video>/zip directly into temp_txt / hindi_temp_txt."""
+    import io
+    from googleapiclient.http import MediaIoBaseDownload
+
+    list_children = helpers["list_children"]
+    retry = helpers["drive_call_with_retry"]
+    find_or_create = helpers["find_or_create_subfolder"]
+
+    parent_id = _get_parent_folder_id(service, txt_id, retry) or _get_parent_folder_id(service, audio_id, retry)
+    if not parent_id:
+        log.error("Could not find parent EN_AI_Video folder for zip extraction.")
+        write_report("extract_zip", "Error: Could not find parent Drive folder.")
+        return 1
+
+    cache: Dict[Tuple[str, str], str] = {}
+    siblings = list_children(service, parent_id)
+    sib_map = {s["name"]: s["id"] for s in siblings if s["mimeType"] == FOLDER_MIME}
+
+    zip_dir_id = sib_map.get("zip") or find_or_create(service, parent_id, "zip", cache)
+    en_txt_root = sib_map.get("temp_txt") or txt_id
+    hi_txt_root = sib_map.get("hindi_temp_txt") or txt_id
+    en_audio_root = sib_map.get("temp_audio") or audio_id
+    hi_audio_root = sib_map.get("hindi_temp_audio") or audio_id
+
+    zip_files = [f for f in list_children(service, zip_dir_id) if f["name"].lower().endswith(".zip")]
+    if not zip_files:
+        log.info("No ZIP files found inside EN_AI_Video/zip.")
+        write_summary("### Extract ZIPs\nNo `.zip` files found in `EN_AI_Video/zip`.")
+        write_report("extract_zip", "No ZIP files found in EN_AI_Video/zip.")
+        return 0
+
+    pwd_bytes = zip_password.encode("utf-8") if zip_password else None
+    extracted_zips = 0
+    uploaded_files = 0
+    failed_zips = 0
+    rows: List[Dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="drive_unzip_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for zf_info in zip_files:
+            zip_name = zf_info["name"]
+            raw_stem = os.path.splitext(zip_name)[0]
+            is_hindi_zip = bool(re.search(r"(?:^|[\s_-])(?:hindi|hi)(?:$|[\s_.-])", raw_stem, re.IGNORECASE))
+            folder_name = re.sub(r"[\s_-]*(?:hindi|hi)(?=[\s_-]|$)", "", raw_stem, flags=re.IGNORECASE).strip(" _-") or "Extracted_Novel"
+
+            base_txt_root = hi_txt_root if is_hindi_zip else en_txt_root
+            base_audio_root = hi_audio_root if is_hindi_zip else en_audio_root
+            novel_txt_dir_id = find_or_create(service, base_txt_root, folder_name, cache)
+            find_or_create(service, base_audio_root, folder_name, cache)
+
+            local_zip = tmp_root / zip_name
+            extract_dir = tmp_root / f"ext_{extracted_zips + failed_zips}"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            this_uploaded = 0
+
+            try:
+                log.info("Downloading ZIP: %s", zip_name)
+
+                def _dl_zip(fid=zf_info["id"]):
+                    req = service.files().get_media(fileId=fid, supportsAllDrives=True)
+                    buf = io.BytesIO()
+                    dl = MediaIoBaseDownload(buf, req)
+                    done = False
+                    while not done:
+                        _, done = dl.next_chunk()
+                    return buf.getvalue()
+
+                local_zip.write_bytes(retry(_dl_zip, f"download({zip_name})"))
+
+                with zipfile.ZipFile(local_zip, "r") as zref:
+                    zref.extractall(extract_dir, pwd=pwd_bytes)
+
+                # Flatten single nested folder matching novel name
+                top_items = list(extract_dir.iterdir())
+                if len(top_items) == 1 and top_items[0].is_dir() and top_items[0].name.lower() == folder_name.lower():
+                    work_root = top_items[0]
+                else:
+                    work_root = extract_dir
+
+                existing_cache: Dict[str, set] = {}
+
+                def _upload_file_to_dir(local_file: Path, target_dir_id: str) -> bool:
+                    if target_dir_id not in existing_cache:
+                        existing_cache[target_dir_id] = {x["name"].lower() for x in list_children(service, target_dir_id)}
+                    if local_file.name.lower() in existing_cache[target_dir_id]:
+                        return False
+                    mime = "text/plain" if local_file.suffix.lower() == ".txt" else "application/octet-stream"
+
+                    def _up():
+                        media = MediaFileUpload(str(local_file), mimetype=mime, resumable=False)
+                        return (
+                            service.files()
+                            .create(
+                                body={"name": local_file.name, "parents": [target_dir_id]},
+                                media_body=media,
+                                fields="id",
+                                supportsAllDrives=True,
+                            )
+                            .execute()
+                        )
+
+                    retry(_up, f"upload({local_file.name})")
+                    existing_cache[target_dir_id].add(local_file.name.lower())
+                    return True
+
+                hi_novel_txt_id = None
+                for root_str, _, files_list in os.walk(work_root):
+                    root_path = Path(root_str)
+                    in_processed = "_Processed_Outputs" in root_path.parts
+                    if in_processed and not is_hindi_zip:
+                        if hi_novel_txt_id is None:
+                            hi_novel_txt_id = find_or_create(service, hi_txt_root, folder_name, cache)
+                        dest_dir_id = hi_novel_txt_id
+                    else:
+                        rel_parts = [p for p in root_path.relative_to(work_root).parts if p and p != "."]
+                        dest_dir_id = novel_txt_dir_id
+                        for seg in rel_parts:
+                            dest_dir_id = find_or_create(service, dest_dir_id, seg, cache)
+
+                    for fname in files_list:
+                        fpath = root_path / fname
+                        if _upload_file_to_dir(fpath, dest_dir_id):
+                            this_uploaded += 1
+                            uploaded_files += 1
+
+                extracted_zips += 1
+                rows.append({"folder": folder_name, "txt": this_uploaded, "mp3": 0, "done": this_uploaded, "pending": 0})
+                log.info("Extracted %s -> %s (%d new files uploaded)", zip_name, folder_name, this_uploaded)
+            except Exception as exc:
+                failed_zips += 1
+                log.error("Failed to extract %s: %s", zip_name, exc)
+            finally:
+                if local_zip.exists():
+                    try:
+                        local_zip.unlink()
+                    except OSError:
+                        pass
+                shutil.rmtree(extract_dir, ignore_errors=True)
+
+    summary = f"Extracted {extracted_zips} ZIP(s) | Uploaded {uploaded_files} new file(s) | Failed: {failed_zips}"
+    log.info("Extract ZIPs complete: %s", summary)
+    write_summary(f"### Extract ZIPs\n{summary}")
+    write_report("extract_zip", summary, rows=rows)
+    return 0

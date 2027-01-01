@@ -10,6 +10,7 @@ on:
         default: "scan"
         options:
           - scan
+          - extract_zip
           - clean_dupes
           - clean_chunks
           - merge
@@ -46,6 +47,11 @@ on:
         required: false
         type: string
         default: "5"
+      zip_password:
+        description: "Optional password for encrypted ZIP files"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: drive-hindi-tts-tools
@@ -84,6 +90,7 @@ jobs:
           CHAPTER_RANGE: ${{ inputs.chapter_range != '' && inputs.chapter_range || 'all' }}
           MERGE_DEST: ${{ inputs.merge_dest != '' && inputs.merge_dest || 'Telegram' }}
           MERGE_CHUNK_SIZE: ${{ inputs.merge_chunk_size != '' && inputs.merge_chunk_size || '5' }}
+          ZIP_PASSWORD: ${{ inputs.zip_password != '' && inputs.zip_password || secrets.ZIP_PASSWORD }}
         run: python -u main.py
 
       - name: Publish live output report to status branch

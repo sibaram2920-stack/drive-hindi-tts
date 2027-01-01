@@ -602,6 +602,9 @@ def main() -> int:
             return tasks_extra.run_move_merged_task(service, audio_folder_id, target_folder, helpers)
         if task == "zip":
             return tasks_extra.run_zip_task(service, audio_folder_id, target_folder, helpers)
+        if task == "extract_zip":
+            zip_password = os.environ.get("ZIP_PASSWORD", "")
+            return tasks_extra.run_extract_zip_task(service, txt_folder_id, audio_folder_id, zip_password, helpers)
         log.error("Unknown TASK: %s", task)
         return 1
 
