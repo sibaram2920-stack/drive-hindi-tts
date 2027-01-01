@@ -1,0 +1,449 @@
+"""Extra Google Drive cloud management tasks for main.py.
+
+Supports:
+- scan: count TXT/MP3 files & per-folder breakdown
+- clean_dupes: remove duplicate MP3 copies like 'Chapter 1 (1).mp3'
+- clean_chunks: delete partial/temp chunk files (.tmp, .part, _p0.mp3)
+- merge: binary-merge chapter MP3s into <Parent>/<HI_Merge_Audio|EN_Merge_Audio>/<Dest>/<Novel>/
+- delete_audio: delete individual MP3s while protecting merged files
+- move_merged: move files from merge_audio/ up into parent novel folder
+- zip: create uncompressed ZIP backups (15 files/part) and upload to Zipped_Backups on Drive
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from googleapiclient.http import MediaFileUpload
+
+log = logging.getLogger("drive-tts")
+
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def write_summary(markdown_text: str) -> None:
+    """Appends status markdown to GitHub Actions Job Summary if available."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return
+    try:
+        with open(summary_path, "a", encoding="utf-8") as f:
+            f.write(markdown_text.rstrip() + "\n\n")
+    except OSError:
+        pass
+
+
+def parse_chapter_range(range_str: str) -> Optional[Tuple[int, int]]:
+    cleaned = (range_str or "").strip().lower()
+    if not cleaned or cleaned == "all":
+        return None
+    try:
+        if "-" in cleaned:
+            a, b = cleaned.split("-", 1)
+            s, e = int(a.strip()), int(b.strip())
+            return (min(s, e), max(s, e))
+        n = int(cleaned)
+        return (n, n)
+    except ValueError:
+        return None
+
+
+def _matches_target_folder(rel_folder: str, target_folder: str) -> bool:
+    tf = (target_folder or "").strip()
+    if not tf or tf.lower() == "all":
+        return True
+    norm_rel = rel_folder.strip("/").lower()
+    norm_tf = tf.strip("/").lower()
+    return norm_rel == norm_tf or norm_rel.startswith(norm_tf + "/")
+
+
+def _get_parent_folder_id(service, folder_id: str, drive_call_with_retry) -> Optional[str]:
+    def _get():
+        return (
+            service.files()
+            .get(fileId=folder_id, fields="parents", supportsAllDrives=True)
+            .execute()
+        )
+
+    parents = drive_call_with_retry(_get, f"get_parents({folder_id})").get("parents", [])
+    return parents[0] if parents else None
+
+
+def _walk_files(service, root_id: str, list_children) -> List[dict]:
+    """Recursively lists all files under root_id with rel_folder & parent_id."""
+    results: List[dict] = []
+
+    def _walk(fid: str, rel: str) -> None:
+        for item in list_children(service, fid):
+            if item["mimeType"] == FOLDER_MIME:
+                child_rel = f"{rel}/{item['name']}" if rel else item["name"]
+                _walk(item["id"], child_rel)
+            else:
+                item_copy = dict(item)
+                item_copy["rel_folder"] = rel
+                item_copy["parent_id"] = fid
+                results.append(item_copy)
+
+    _walk(root_id, "")
+    return results
+
+
+def _delete_drive_file(service, file_id: str, file_name: str, drive_call_with_retry) -> None:
+    def _del():
+        service.files().delete(fileId=file_id, supportsAllDrives=True).execute()
+
+    drive_call_with_retry(_del, f"delete({file_name})")
+
+
+def run_scan_task(service, txt_id: str, audio_id: str, target_folder: str, helpers: dict) -> int:
+    list_children = helpers["list_children"]
+    natural_sort_key = helpers["natural_sort_key"]
+    is_temp = helpers["is_temp_chunk_file"]
+
+    log.info("Scanning Google Drive folders...")
+    txt_files = [f for f in _walk_files(service, txt_id, list_children) if f["name"].lower().endswith(".txt")]
+    audio_files = [
+        f
+        for f in _walk_files(service, audio_id, list_children)
+        if f["name"].lower().endswith(".mp3") and not is_temp(f["name"]) and int(f.get("size", 0) or 0) > 0
+    ]
+
+    txt_by_folder: Dict[str, List[str]] = {}
+    for f in txt_files:
+        if _matches_target_folder(f["rel_folder"], target_folder):
+            key = f["rel_folder"] or "Root_Files"
+            txt_by_folder.setdefault(key, []).append(os.path.splitext(f["name"])[0].lower())
+
+    mp3_by_folder: Dict[str, set] = {}
+    for f in audio_files:
+        if _matches_target_folder(f["rel_folder"], target_folder):
+            key = f["rel_folder"] or "Root_Files"
+            mp3_by_folder.setdefault(key, set()).add(os.path.splitext(f["name"])[0].lower())
+
+    total_txt = 0
+    total_done = 0
+    lines = ["### Folder Scan Summary", "", "| Folder | TXT Files | MP3 Completed | Pending |", "|---|---:|---:|---:|"]
+
+    all_folders = sorted(set(txt_by_folder.keys()) | set(mp3_by_folder.keys()), key=natural_sort_key)
+    for folder in all_folders:
+        t_list = txt_by_folder.get(folder, [])
+        m_set = mp3_by_folder.get(folder, set())
+        done = sum(1 for base in t_list if base in m_set)
+        pend = max(0, len(t_list) - done)
+        total_txt += len(t_list)
+        total_done += done
+        log.info("  [%s] TXT=%d | MP3=%d | Done=%d | Pending=%d", folder, len(t_list), len(m_set), done, pend)
+        lines.append(f"| `{folder}` | {len(t_list)} | {done} | {pend} |")
+
+    log.info("TOTAL: %d TXT | %d Completed | %d Pending", total_txt, total_done, max(0, total_txt - total_done))
+    lines.append(f"| **TOTAL** | **{total_txt}** | **{total_done}** | **{max(0, total_txt - total_done)}** |")
+    write_summary("\n".join(lines))
+    return 0
+
+
+def run_clean_chunks_task(service, audio_id: str, target_folder: str, helpers: dict) -> int:
+    list_children = helpers["list_children"]
+    is_temp = helpers["is_temp_chunk_file"]
+    retry = helpers["drive_call_with_retry"]
+
+    files = _walk_files(service, audio_id, list_children)
+    deleted = 0
+    for f in files:
+        if not _matches_target_folder(f["rel_folder"], target_folder):
+            continue
+        if is_temp(f["name"]):
+            _delete_drive_file(service, f["id"], f["name"], retry)
+            deleted += 1
+            log.info("Deleted temp chunk: %s/%s", f["rel_folder"] or "root", f["name"])
+
+    log.info("Clean Chunks complete. Deleted %d temp chunk file(s).", deleted)
+    write_summary(f"### Clean Temp Chunks\nDeleted **{deleted}** temporary chunk file(s).")
+    return 0
+
+
+def run_clean_dupes_task(service, audio_id: str, target_folder: str, helpers: dict) -> int:
+    list_children = helpers["list_children"]
+    is_temp = helpers["is_temp_chunk_file"]
+    retry = helpers["drive_call_with_retry"]
+
+    files = _walk_files(service, audio_id, list_children)
+    groups: Dict[Tuple[str, str], List[dict]] = {}
+    for f in files:
+        if not _matches_target_folder(f["rel_folder"], target_folder):
+            continue
+        if not f["name"].lower().endswith(".mp3") or is_temp(f["name"]):
+            continue
+        stem = os.path.splitext(f["name"])[0]
+        base = re.sub(r"(?:\s+\(\d+\)|\s+-\s+Copy|\s+copy)+\s*$", "", stem, flags=re.IGNORECASE).strip()
+        groups.setdefault((f["rel_folder"], base.lower()), []).append(f)
+
+    removed = 0
+    for file_list in groups.values():
+        if len(file_list) > 1:
+            file_list.sort(key=lambda x: (len(x["name"]), -int(x.get("size", 0) or 0)))
+            for dup in file_list[1:]:
+                _delete_drive_file(service, dup["id"], dup["name"], retry)
+                removed += 1
+                log.info("Deleted duplicate: %s/%s", dup["rel_folder"] or "root", dup["name"])
+
+    log.info("Clean Dupes complete. Removed %d duplicate file(s).", removed)
+    write_summary(f"### Clean Duplicate MP3s\nRemoved **{removed}** duplicate file(s).")
+    return 0
+
+
+def run_delete_audio_task(service, audio_id: str, target_folder: str, helpers: dict) -> int:
+    list_children = helpers["list_children"]
+    retry = helpers["drive_call_with_retry"]
+
+    files = _walk_files(service, audio_id, list_children)
+    deleted = 0
+    protected = 0
+    for f in files:
+        if not _matches_target_folder(f["rel_folder"], target_folder):
+            continue
+        name_low = f["name"].lower()
+        if not name_low.endswith((".mp3", ".mp4")):
+            continue
+        is_merged = " to " in name_low or "merge" in name_low or bool(re.search(r"\d+\s*-\s*\d+", name_low))
+        if is_merged:
+            protected += 1
+            continue
+        _delete_drive_file(service, f["id"], f["name"], retry)
+        deleted += 1
+
+    log.info("Delete Target Audio complete. Deleted=%d | Protected merged=%d", deleted, protected)
+    write_summary(
+        f"### Delete Target Audio\nDeleted **{deleted}** individual file(s). Safely protected **{protected}** merged file(s)."
+    )
+    return 0
+
+
+def run_move_merged_task(service, audio_id: str, target_folder: str, helpers: dict) -> int:
+    list_children = helpers["list_children"]
+    retry = helpers["drive_call_with_retry"]
+
+    moved = 0
+
+    def _walk(fid: str, rel: str, parent_id: Optional[str]) -> None:
+        nonlocal moved
+        for item in list_children(service, fid):
+            if item["mimeType"] == FOLDER_MIME:
+                child_rel = f"{rel}/{item['name']}" if rel else item["name"]
+                _walk(item["id"], child_rel, fid)
+            elif item["name"].lower().endswith(".mp3") and rel.endswith("merge_audio") and parent_id:
+                parent_rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                if not _matches_target_folder(parent_rel, target_folder):
+                    continue
+
+                def _move():
+                    service.files().update(
+                        fileId=item["id"],
+                        addParents=parent_id,
+                        removeParents=fid,
+                        supportsAllDrives=True,
+                    ).execute()
+
+                retry(_move, f"move({item['name']})")
+                moved += 1
+                log.info("Moved merged file to parent: %s", item["name"])
+
+    _walk(audio_id, "", None)
+    log.info("Move Merged complete. Moved %d file(s).", moved)
+    write_summary(f"### Move Merged to Main\nMoved **{moved}** file(s).")
+    return 0
+
+
+def run_merge_task(
+    service,
+    audio_id: str,
+    target_folder: str,
+    chapter_range_str: str,
+    chunk_size: int,
+    dest_name: str,
+    helpers: dict,
+) -> int:
+    list_children = helpers["list_children"]
+    natural_sort_key = helpers["natural_sort_key"]
+    is_temp = helpers["is_temp_chunk_file"]
+    retry = helpers["drive_call_with_retry"]
+    find_or_create = helpers["find_or_create_subfolder"]
+    upload_mp3_file = helpers["upload_mp3_file"]
+    extract_ch = helpers["extract_chapter_num"]
+
+    from googleapiclient.http import MediaIoBaseDownload
+    import io
+
+    ch_range = parse_chapter_range(chapter_range_str)
+    chunk_size = max(1, chunk_size)
+    dest_name = (dest_name or "Telegram").strip() or "Telegram"
+
+    parent_id = _get_parent_folder_id(service, audio_id, retry) or audio_id
+    cache: Dict[Tuple[str, str], str] = {}
+    merge_root = find_or_create(service, parent_id, "HI_Merge_Audio", cache)
+    dest_dir = find_or_create(service, merge_root, dest_name, cache)
+
+    all_files = _walk_files(service, audio_id, list_children)
+    by_folder: Dict[str, List[dict]] = {}
+    for f in all_files:
+        if "merge_audio" in f["rel_folder"].lower():
+            continue
+        if not f["name"].lower().endswith(".mp3") or is_temp(f["name"]):
+            continue
+        if int(f.get("size", 0) or 0) <= 0:
+            continue
+        if not _matches_target_folder(f["rel_folder"], target_folder):
+            continue
+        key = f["rel_folder"] or "Root_Files"
+        by_folder.setdefault(key, []).append(f)
+
+    total_merged = 0
+    with tempfile.TemporaryDirectory(prefix="drive_merge_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for folder_name in sorted(by_folder.keys(), key=natural_sort_key):
+            files = sorted(by_folder[folder_name], key=lambda x: natural_sort_key(x["name"]))
+            if ch_range:
+                r_start, r_end = ch_range
+                files = [f for f in files if (extract_ch(f["name"]) is not None and r_start <= extract_ch(f["name"]) <= r_end)]
+            if not files:
+                continue
+
+            clean_f_name = re.sub(r"_?[Cc]hapters?$", "", folder_name.replace("/", "_"))
+            if clean_f_name == "Root_Files":
+                clean_f_name = "Merged_Audio"
+
+            novel_dir = find_or_create(service, dest_dir, clean_f_name, cache)
+            existing_names = {x["name"].lower() for x in list_children(service, novel_dir)}
+
+            for i in range(0, len(files), chunk_size):
+                chunk = files[i : i + chunk_size]
+                s_ch = extract_ch(chunk[0]["name"]) or 0
+                e_ch = extract_ch(chunk[-1]["name"]) or s_ch
+                out_name = f"Chapter {s_ch} to {e_ch} {clean_f_name}.mp3"
+
+                if out_name.lower() in existing_names:
+                    log.info("Skipping existing merged file: %s", out_name)
+                    continue
+
+                out_path = tmp_root / out_name
+                try:
+                    with open(out_path, "wb") as outfile:
+                        for f in chunk:
+                            def _dl(fid=f["id"]):
+                                req = service.files().get_media(fileId=fid, supportsAllDrives=True)
+                                buf = io.BytesIO()
+                                dl = MediaIoBaseDownload(buf, req)
+                                done = False
+                                while not done:
+                                    _, done = dl.next_chunk()
+                                return buf.getvalue()
+
+                            data = retry(_dl, f"download({f['name']})")
+                            outfile.write(data)
+
+                    upload_mp3_file(service, out_path, out_name, novel_dir)
+                    existing_names.add(out_name.lower())
+                    total_merged += 1
+                    log.info("Merged & uploaded -> %s", out_name)
+                finally:
+                    if out_path.exists():
+                        try:
+                            out_path.unlink()
+                        except OSError:
+                            pass
+
+    log.info("Fast Merge complete. Created %d merged file(s) in HI_Merge_Audio/%s", total_merged, dest_name)
+    write_summary(f"### Fast Merge Audio\nCreated **{total_merged}** merged file(s) inside `HI_Merge_Audio/{dest_name}`.")
+    return 0
+
+
+def run_zip_task(service, audio_id: str, target_folder: str, helpers: dict) -> int:
+    list_children = helpers["list_children"]
+    natural_sort_key = helpers["natural_sort_key"]
+    is_temp = helpers["is_temp_chunk_file"]
+    retry = helpers["drive_call_with_retry"]
+    find_or_create = helpers["find_or_create_subfolder"]
+
+    from googleapiclient.http import MediaIoBaseDownload
+    import io
+
+    cache: Dict[Tuple[str, str], str] = {}
+    zip_dir_id = find_or_create(service, audio_id, "Zipped_Backups", cache)
+    existing_zips = {x["name"].lower() for x in list_children(service, zip_dir_id)}
+
+    all_files = _walk_files(service, audio_id, list_children)
+    by_folder: Dict[str, List[dict]] = {}
+    for f in all_files:
+        if "zipped_backups" in f["rel_folder"].lower():
+            continue
+        if not f["name"].lower().endswith((".mp3", ".mp4")) or is_temp(f["name"]):
+            continue
+        if int(f.get("size", 0) or 0) <= 0:
+            continue
+        if not _matches_target_folder(f["rel_folder"], target_folder):
+            continue
+        key = f["rel_folder"] or "Root_Files"
+        by_folder.setdefault(key, []).append(f)
+
+    created = 0
+    chunk_size = 15
+    with tempfile.TemporaryDirectory(prefix="drive_zip_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for folder_name in sorted(by_folder.keys(), key=natural_sort_key):
+            files = sorted(by_folder[folder_name], key=lambda x: natural_sort_key(x["name"]))
+            safe_base = folder_name.replace("/", "_").replace("\\", "_")
+            for idx in range(0, len(files), chunk_size):
+                part_num = (idx // chunk_size) + 1
+                zip_name = f"part-{part_num}_{safe_base}.zip"
+                if zip_name.lower() in existing_zips:
+                    log.info("Skipping existing ZIP: %s", zip_name)
+                    continue
+                part_files = files[idx : idx + chunk_size]
+                zip_path = tmp_root / zip_name
+                try:
+                    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                        for f in part_files:
+                            def _dl(fid=f["id"]):
+                                req = service.files().get_media(fileId=fid, supportsAllDrives=True)
+                                buf = io.BytesIO()
+                                dl = MediaIoBaseDownload(buf, req)
+                                done = False
+                                while not done:
+                                    _, done = dl.next_chunk()
+                                return buf.getvalue()
+
+                            zf.writestr(f["name"], retry(_dl, f"download({f['name']})"))
+
+                    def _upload_zip():
+                        media = MediaFileUpload(str(zip_path), mimetype="application/zip", resumable=True)
+                        return (
+                            service.files()
+                            .create(
+                                body={"name": zip_name, "parents": [zip_dir_id]},
+                                media_body=media,
+                                fields="id",
+                                supportsAllDrives=True,
+                            )
+                            .execute()
+                        )
+
+                    retry(_upload_zip, f"upload({zip_name})")
+                    existing_zips.add(zip_name.lower())
+                    created += 1
+                    log.info("Created & uploaded ZIP: %s (%d files)", zip_name, len(part_files))
+                finally:
+                    if zip_path.exists():
+                        try:
+                            zip_path.unlink()
+                        except OSError:
+                            pass
+
+    log.info("Zip task complete. Uploaded %d ZIP archive(s) to Zipped_Backups.", created)
+    write_summary(f"### Zip to Google Drive\nUploaded **{created}** ZIP file(s) to `Zipped_Backups`.")
+    return 0

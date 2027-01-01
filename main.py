@@ -532,6 +532,14 @@ def main() -> int:
 
     txt_folder_id = extract_folder_id(os.environ.get("TXT_FOLDER_ID", ""))
     audio_folder_id = extract_folder_id(os.environ.get("AUDIO_FOLDER_ID", ""))
+    task = (os.environ.get("TASK", "generate") or "generate").strip().lower()
+    target_folder = (os.environ.get("TARGET_FOLDER", "all") or "all").strip()
+    chapter_range_str = (os.environ.get("CHAPTER_RANGE", "all") or "all").strip()
+    merge_dest = (os.environ.get("MERGE_DEST", "Telegram") or "Telegram").strip()
+    try:
+        merge_chunk_size = max(1, int(os.environ.get("MERGE_CHUNK_SIZE", "5") or "5"))
+    except ValueError:
+        merge_chunk_size = 5
     voice = os.environ.get("VOICE", DEFAULT_VOICE).strip() or DEFAULT_VOICE
     rate = normalize_rate(os.environ.get("RATE", DEFAULT_RATE))
 
@@ -545,7 +553,7 @@ def main() -> int:
     except ValueError:
         max_runtime = MAX_SAFE_RUNTIME_SECONDS
 
-    if not txt_folder_id:
+    if not txt_folder_id and task in ("generate", "scan"):
         log.error("Missing required environment variable: TXT_FOLDER_ID")
         return 1
     if not audio_folder_id:
@@ -553,8 +561,9 @@ def main() -> int:
         return 1
 
     log.info("=========================================================")
-    log.info("Cloud Hindi Audiobook Converter (edge-tts + Google Drive)")
+    log.info("Cloud Audiobook Controller | Task: %s", task.upper())
     log.info("Voice: %s | Rate: %s | Chunk Concurrency: %d", voice, rate, chunk_concurrency)
+    log.info("Target Folder: %s | Range: %s", target_folder, chapter_range_str)
     log.info("Safe runtime limit: %s", format_duration(max_runtime))
     log.info("=========================================================")
 
@@ -563,6 +572,37 @@ def main() -> int:
         service = build_drive_service(creds)
     except Exception as exc:
         log.error("Google Drive authentication failed: %s", exc)
+        return 1
+
+    if task != "generate":
+        import tasks_extra
+
+        helpers = {
+            "list_children": list_children,
+            "natural_sort_key": natural_sort_key,
+            "is_temp_chunk_file": is_temp_chunk_file,
+            "drive_call_with_retry": drive_call_with_retry,
+            "find_or_create_subfolder": find_or_create_subfolder,
+            "upload_mp3_file": upload_mp3_file,
+            "extract_chapter_num": extract_chapter_num,
+        }
+        if task == "scan":
+            return tasks_extra.run_scan_task(service, txt_folder_id, audio_folder_id, target_folder, helpers)
+        if task == "clean_dupes":
+            return tasks_extra.run_clean_dupes_task(service, audio_folder_id, target_folder, helpers)
+        if task == "clean_chunks":
+            return tasks_extra.run_clean_chunks_task(service, audio_folder_id, target_folder, helpers)
+        if task == "merge":
+            return tasks_extra.run_merge_task(
+                service, audio_folder_id, target_folder, chapter_range_str, merge_chunk_size, merge_dest, helpers
+            )
+        if task == "delete_audio":
+            return tasks_extra.run_delete_audio_task(service, audio_folder_id, target_folder, helpers)
+        if task == "move_merged":
+            return tasks_extra.run_move_merged_task(service, audio_folder_id, target_folder, helpers)
+        if task == "zip":
+            return tasks_extra.run_zip_task(service, audio_folder_id, target_folder, helpers)
+        log.error("Unknown TASK: %s", task)
         return 1
 
     log.info("Scanning existing MP3 files in AUDIO_FOLDER_ID...")

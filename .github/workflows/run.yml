@@ -3,6 +3,20 @@ name: Convert Drive TXT to Hindi MP3
 on:
   workflow_dispatch:
     inputs:
+      task:
+        description: "Action to execute"
+        required: false
+        type: choice
+        default: "generate"
+        options:
+          - generate
+          - scan
+          - clean_dupes
+          - clean_chunks
+          - merge
+          - delete_audio
+          - move_merged
+          - zip
       txt_folder_id:
         description: "Optional override: Google Drive TXT folder ID (or URL)"
         required: false
@@ -26,6 +40,26 @@ on:
         required: false
         type: string
         default: "+12%"
+      target_folder:
+        description: "Subfolder filter (e.g., all or exact novel folder name)"
+        required: false
+        type: string
+        default: "all"
+      chapter_range:
+        description: "Chapter range (e.g., all or 1-100)"
+        required: false
+        type: string
+        default: "all"
+      merge_dest:
+        description: "Destination subfolder for Merge (Telegram / YouTube1 / YouTube2)"
+        required: false
+        type: string
+        default: "Telegram"
+      merge_chunk_size:
+        description: "Chapters per merged MP3 file"
+        required: false
+        type: string
+        default: "5"
 
   schedule:
     # Auto-restart every 6 hours so large novels (1000-5000+ chapters) finish automatically
@@ -58,12 +92,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run cloud audiobook converter
+      - name: Run cloud audiobook controller
         env:
           DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
           TXT_FOLDER_ID: ${{ inputs.txt_folder_id != '' && inputs.txt_folder_id || secrets.TXT_FOLDER_ID }}
           AUDIO_FOLDER_ID: ${{ inputs.audio_folder_id != '' && inputs.audio_folder_id || secrets.AUDIO_FOLDER_ID }}
+          TASK: ${{ inputs.task != '' && inputs.task || 'generate' }}
           VOICE: ${{ inputs.voice != '' && inputs.voice || 'hi-IN-MadhurNeural' }}
           RATE: ${{ inputs.rate != '' && inputs.rate || '+12%' }}
+          TARGET_FOLDER: ${{ inputs.target_folder != '' && inputs.target_folder || 'all' }}
+          CHAPTER_RANGE: ${{ inputs.chapter_range != '' && inputs.chapter_range || 'all' }}
+          MERGE_DEST: ${{ inputs.merge_dest != '' && inputs.merge_dest || 'Telegram' }}
+          MERGE_CHUNK_SIZE: ${{ inputs.merge_chunk_size != '' && inputs.merge_chunk_size || '5' }}
           TTS_CONCURRENCY: "10"
         run: python -u main.py
