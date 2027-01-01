@@ -697,6 +697,15 @@ def main() -> int:
         "YES" if stopped_early else "NO",
     )
     log.info("=========================================================")
+    try:
+        import tasks_extra
+
+        tasks_extra.write_report(
+            "generate",
+            f"Converted: {converted} | Already done: {skipped} | Empty skipped: {empty_skipped} | Failed: {failed} | Elapsed: {total_elapsed}",
+        )
+    except Exception:
+        pass
     return 0
 
 

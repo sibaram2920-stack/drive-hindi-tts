@@ -70,7 +70,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   convert:
@@ -106,3 +106,18 @@ jobs:
           MERGE_CHUNK_SIZE: ${{ inputs.merge_chunk_size != '' && inputs.merge_chunk_size || '5' }}
           TTS_CONCURRENCY: "10"
         run: python -u main.py
+
+      - name: Publish live output report to status branch
+        if: always()
+        run: |
+          if [ -f output_report.json ]; then
+            cp output_report.json /tmp/output_report.json
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git fetch origin status 2>/dev/null && git checkout -B status origin/status || git checkout --orphan status
+            git rm -rf . >/dev/null 2>&1 || true
+            cp /tmp/output_report.json output.json
+            git add output.json
+            git commit -m "Update cloud output report" || true
+            git push -f origin status
+          fi

@@ -12,20 +12,38 @@ Supports:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import shutil
 import tempfile
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from googleapiclient.http import MediaFileUpload
 
 log = logging.getLogger("drive-tts")
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
+REPORT_FILE = Path(__file__).resolve().parent / "output_report.json"
+
+
+def write_report(task: str, summary: str, rows: Optional[List[Dict[str, Any]]] = None, notes: Optional[List[str]] = None) -> None:
+    """Writes a tiny JSON report for control.html to display directly."""
+    payload = {
+        "task": task,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "summary": summary,
+        "rows": rows or [],
+        "notes": notes or [],
+    }
+    try:
+        REPORT_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def write_summary(markdown_text: str) -> None:
@@ -129,6 +147,7 @@ def run_scan_task(service, txt_id: str, audio_id: str, target_folder: str, helpe
 
     total_txt = 0
     total_done = 0
+    rows = []
     lines = ["### Folder Scan Summary", "", "| Folder | TXT Files | MP3 Completed | Pending |", "|---|---:|---:|---:|"]
 
     all_folders = sorted(set(txt_by_folder.keys()) | set(mp3_by_folder.keys()), key=natural_sort_key)
@@ -141,10 +160,17 @@ def run_scan_task(service, txt_id: str, audio_id: str, target_folder: str, helpe
         total_done += done
         log.info("  [%s] TXT=%d | MP3=%d | Done=%d | Pending=%d", folder, len(t_list), len(m_set), done, pend)
         lines.append(f"| `{folder}` | {len(t_list)} | {done} | {pend} |")
+        rows.append({"folder": folder, "txt": len(t_list), "mp3": len(m_set), "done": done, "pending": pend})
 
-    log.info("TOTAL: %d TXT | %d Completed | %d Pending", total_txt, total_done, max(0, total_txt - total_done))
-    lines.append(f"| **TOTAL** | **{total_txt}** | **{total_done}** | **{max(0, total_txt - total_done)}** |")
+    total_pending = max(0, total_txt - total_done)
+    log.info("TOTAL: %d TXT | %d Completed | %d Pending", total_txt, total_done, total_pending)
+    lines.append(f"| **TOTAL** | **{total_txt}** | **{total_done}** | **{total_pending}** |")
     write_summary("\n".join(lines))
+    write_report(
+        "scan",
+        f"Scan complete: {total_txt} TXT | {total_done} Completed | {total_pending} Pending",
+        rows=rows,
+    )
     return 0
 
 
@@ -165,6 +191,7 @@ def run_clean_chunks_task(service, audio_id: str, target_folder: str, helpers: d
 
     log.info("Clean Chunks complete. Deleted %d temp chunk file(s).", deleted)
     write_summary(f"### Clean Temp Chunks\nDeleted **{deleted}** temporary chunk file(s).")
+    write_report("clean_chunks", f"Deleted {deleted} temporary chunk file(s).")
     return 0
 
 
@@ -195,6 +222,7 @@ def run_clean_dupes_task(service, audio_id: str, target_folder: str, helpers: di
 
     log.info("Clean Dupes complete. Removed %d duplicate file(s).", removed)
     write_summary(f"### Clean Duplicate MP3s\nRemoved **{removed}** duplicate file(s).")
+    write_report("clean_dupes", f"Removed {removed} duplicate MP3 file(s).")
     return 0
 
 
@@ -222,6 +250,7 @@ def run_delete_audio_task(service, audio_id: str, target_folder: str, helpers: d
     write_summary(
         f"### Delete Target Audio\nDeleted **{deleted}** individual file(s). Safely protected **{protected}** merged file(s)."
     )
+    write_report("delete_audio", f"Deleted {deleted} individual file(s). Protected {protected} merged file(s).")
     return 0
 
 
@@ -257,6 +286,7 @@ def run_move_merged_task(service, audio_id: str, target_folder: str, helpers: di
     _walk(audio_id, "", None)
     log.info("Move Merged complete. Moved %d file(s).", moved)
     write_summary(f"### Move Merged to Main\nMoved **{moved}** file(s).")
+    write_report("move_merged", f"Moved {moved} merged file(s) to parent novel folder.")
     return 0
 
 
@@ -360,6 +390,7 @@ def run_merge_task(
 
     log.info("Fast Merge complete. Created %d merged file(s) in HI_Merge_Audio/%s", total_merged, dest_name)
     write_summary(f"### Fast Merge Audio\nCreated **{total_merged}** merged file(s) inside `HI_Merge_Audio/{dest_name}`.")
+    write_report("merge", f"Created {total_merged} merged file(s) inside HI_Merge_Audio/{dest_name}.")
     return 0
 
 
@@ -446,4 +477,5 @@ def run_zip_task(service, audio_id: str, target_folder: str, helpers: dict) -> i
 
     log.info("Zip task complete. Uploaded %d ZIP archive(s) to Zipped_Backups.", created)
     write_summary(f"### Zip to Google Drive\nUploaded **{created}** ZIP file(s) to `Zipped_Backups`.")
+    write_report("zip", f"Uploaded {created} ZIP archive(s) to Zipped_Backups.")
     return 0
