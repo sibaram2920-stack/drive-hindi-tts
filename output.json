@@ -1,7 +1,7 @@
 {
   "task": "scan",
-  "updated_at": "2027-01-01T16:55:28.894121+00:00",
-  "summary": "Scan complete: 824 TXT | 191 Completed | 633 Pending",
+  "updated_at": "2027-01-01T17:11:41.468594+00:00",
+  "summary": "Scan complete: 824 TXT | 233 Completed | 591 Pending",
   "rows": [
     {
       "folder": "10000x Rewards For Every Child I Start By Marrying The Campus Queen",
@@ -13,9 +13,9 @@
     {
       "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
       "txt": 286,
-      "mp3": 191,
-      "done": 191,
-      "pending": 95
+      "mp3": 233,
+      "done": 233,
+      "pending": 53
     },
     {
       "folder": "Summoning Otherworldly Women Who Wish To Escape Their Lives",
