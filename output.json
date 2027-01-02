@@ -1,7 +1,7 @@
 {
   "task": "scan",
-  "updated_at": "2027-01-02T06:12:53.608785+00:00",
-  "summary": "Scan complete: 3427 TXT | 631 Completed | 2796 Pending",
+  "updated_at": "2027-01-02T08:09:13.072537+00:00",
+  "summary": "Scan complete: 3427 TXT | 678 Completed | 2749 Pending",
   "rows": [
     {
       "folder": "10000x Rewards For Every Child I Start By Marrying The Campus Queen",
@@ -20,9 +20,9 @@
     {
       "folder": "Lord Of The Truth",
       "txt": 2603,
-      "mp3": 59,
-      "done": 59,
-      "pending": 2544
+      "mp3": 106,
+      "done": 106,
+      "pending": 2497
     },
     {
       "folder": "Summoning Otherworldly Women Who Wish To Escape Their Lives",
