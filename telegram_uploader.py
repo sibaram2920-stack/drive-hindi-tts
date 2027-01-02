@@ -146,6 +146,7 @@ async def _upload_all_async(
         raise RuntimeError("TG_SESSION_STRING is expired or not authorized. Re-export from ~/telegram_shared/tg_session_string.txt.")
 
     uploaded = 0
+    skipped = 0
     failed = 0
     notes: List[str] = []
 
@@ -172,7 +173,7 @@ async def _upload_all_async(
                     "chapter_pct": round(file_pct, 1),
                     "overall_pct": round(min(100.0, max(0.0, overall_pct)), 1),
                     "converted": uploaded,
-                    "skipped": 0,
+                    "skipped": skipped,
                     "failed": failed,
                     "message": message,
                 },
@@ -181,9 +182,30 @@ async def _upload_all_async(
         except Exception:
             pass
 
+    def _norm_title(s: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", str(s or "").lower()).strip("_")
+
     try:
         entity = await client.get_entity(channel_id)
         log.info("Connected to Telegram channel: %s (id=%s)", getattr(entity, "title", channel_id), channel_id)
+
+        # Scan existing messages directly in the Telegram channel (zero Drive JSON needed)
+        existing_titles: Dict[str, int] = {}
+        try:
+            from telethon.tl.types import DocumentAttributeFilename
+
+            async for m in client.iter_messages(entity, limit=600):
+                if not m.document:
+                    continue
+                for attr in m.document.attributes or []:
+                    if isinstance(attr, DocumentAttributeAudio) and getattr(attr, "title", None):
+                        existing_titles.setdefault(_norm_title(attr.title), int(m.id))
+                    elif isinstance(attr, DocumentAttributeFilename) and getattr(attr, "file_name", None):
+                        stem = os.path.splitext(attr.file_name)[0]
+                        existing_titles.setdefault(_norm_title(stem), int(m.id))
+            log.info("Channel scan complete: found %d existing audio title(s) (duplicates will be skipped).", len(existing_titles))
+        except Exception as exc:
+            log.warning("Could not pre-scan Telegram channel for duplicates (%s); continuing.", exc)
 
         with tempfile.TemporaryDirectory(prefix="tg_up_") as tmp_dir:
             tmp_root = Path(tmp_dir)
@@ -206,10 +228,17 @@ async def _upload_all_async(
 
                 for idx, f in enumerate(mp3s, start=1):
                     fname = f["name"]
+                    title_clean = os.path.splitext(fname)[0].replace(" ", "_")
+                    norm_key = _norm_title(title_clean)
+                    if norm_key in existing_titles:
+                        skipped += 1
+                        if first_msg_id is None:
+                            first_msg_id = existing_titles[norm_key]
+                        log.info("  [%d/%d] SKIPPED (already in Telegram) -> %s", idx, len(mp3s), fname)
+                        continue
                     local_mp3 = tmp_root / fname.replace(" ", "_")
                     try:
                         _download_drive_audio(service, f["id"], local_mp3, retry)
-                        title_clean = os.path.splitext(fname)[0].replace(" ", "_")
                         caption = f"{hashtag}"
 
                         size_mb = local_mp3.stat().st_size / (1024.0 * 1024.0)
@@ -260,6 +289,7 @@ async def _upload_all_async(
 
                         if first_msg_id is None:
                             first_msg_id = int(msg.id)
+                        existing_titles[norm_key] = int(msg.id)
                         uploaded += 1
                         newly_sent += 1
                         _emit_tg_progress(
@@ -297,11 +327,11 @@ async def _upload_all_async(
                     except Exception as exc:
                         log.warning("Could not post playlist summary for '%s': %s", novel_name, exc)
 
-                notes.append(f"{novel_name}: sent={newly_sent}")
+                notes.append(f"{novel_name}: sent={newly_sent}, skipped={len(mp3s) - newly_sent}")
     finally:
         await client.disconnect()
 
-    return {"uploaded": uploaded, "skipped": 0, "failed": failed, "notes": notes}
+    return {"uploaded": uploaded, "skipped": skipped, "failed": failed, "notes": notes}
 
 
 def run_send_telegram_task(
