@@ -1,20 +1,20 @@
 {
-  "task": "extract_zip",
-  "updated_at": "2027-01-02T14:31:58.137441+00:00",
-  "summary": "Extracted 2 ZIP(s) | Uploaded 59 new file(s) | Failed: 0",
+  "task": "scan",
+  "updated_at": "2027-01-02T14:34:38.227104+00:00",
+  "summary": "Scan complete: 101 TXT | 43 Completed | 58 Pending",
   "rows": [
     {
       "folder": "Bleach Shadows Of Destiny",
-      "txt": 59,
+      "txt": 58,
       "mp3": 0,
-      "done": 59,
-      "pending": 0
+      "done": 0,
+      "pending": 58
     },
     {
       "folder": "The Demon Queens Disciple Is Actually The Son Of Sword Saint",
-      "txt": 0,
-      "mp3": 0,
-      "done": 0,
+      "txt": 43,
+      "mp3": 43,
+      "done": 43,
       "pending": 0
     }
   ],
