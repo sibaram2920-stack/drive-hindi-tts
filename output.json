@@ -1,6 +1,6 @@
 {
   "task": "auto_pipeline",
-  "updated_at": "2027-01-02T13:09:42.355123+00:00",
+  "updated_at": "2027-01-02T14:11:22.936518+00:00",
   "summary": "Auto-Agent finished for 1 completed novel(s).",
   "rows": [
     {
@@ -12,6 +12,6 @@
     }
   ],
   "notes": [
-    "The Demon Queens Disciple Is Actually The Son Of Sword Saint: merged Telegram (5) + YouTube1 (10) | Videos rendered: 0 | Skipped: 5 | Failed: 0"
+    "The Demon Queens Disciple Is Actually The Son Of Sword Saint: merged Telegram (5) + YouTube1 (10) | Videos rendered: 0 | Skipped: 5 | Failed: 0 | Telegram: sent=9, failed=0"
   ]
 }
