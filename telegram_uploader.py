@@ -16,24 +16,20 @@ Required GitHub Repository Secrets:
 from __future__ import annotations
 
 import asyncio
-import html
 import io
-import json
 import logging
 import os
 import re
 import tempfile
-import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+from googleapiclient.http import MediaIoBaseDownload
 
 log = logging.getLogger("drive-tts")
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DEFAULT_TG_CHANNEL_ID = -1003898711647  # Novel Explainer Hub
-SENT_LOG_FILENAME = "telegram_sent_log.json"
 _RE_ALNUM = re.compile(r"[A-Za-z0-9]+")
 _RE_CH_TAG = re.compile(r"\(((?:ch|chapter|ep)[^)]+)\)", flags=re.I)
 
@@ -71,59 +67,6 @@ def _parse_range_from_files(file_names: List[str]) -> Tuple[int, int]:
     if not nums:
         return (1, len(file_names))
     return (min(nums), max(nums))
-
-
-def _load_sent_log(service, tg_dir_id: str, list_children: Callable, retry: Callable) -> Tuple[Dict[str, Any], Optional[str]]:
-    items = list_children(service, tg_dir_id)
-    found = next((x for x in items if x["name"] == SENT_LOG_FILENAME), None)
-    if not found:
-        return {"sent": {}, "playlists": {}}, None
-
-    def _dl() -> bytes:
-        req = service.files().get_media(fileId=found["id"], supportsAllDrives=True)
-        buf = io.BytesIO()
-        dl = MediaIoBaseDownload(buf, req)
-        done = False
-        while not done:
-            _, done = dl.next_chunk()
-        return buf.getvalue()
-
-    try:
-        raw = retry(_dl, f"download({SENT_LOG_FILENAME})").decode("utf-8", errors="replace")
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            data.setdefault("sent", {})
-            data.setdefault("playlists", {})
-            return data, found["id"]
-    except Exception as exc:
-        log.warning("Could not read %s (%s); starting fresh tracker.", SENT_LOG_FILENAME, exc)
-    return {"sent": {}, "playlists": {}}, found["id"]
-
-
-def _save_sent_log(service, tg_dir_id: str, file_id: Optional[str], data: Dict[str, Any], retry: Callable) -> Optional[str]:
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-        json.dump(data, tf, ensure_ascii=False, indent=2)
-        tmp_path = Path(tf.name)
-    try:
-        media = MediaFileUpload(str(tmp_path), mimetype="application/json", resumable=False)
-        if file_id:
-            def _update():
-                return service.files().update(fileId=file_id, media_body=media, fields="id", supportsAllDrives=True).execute()
-            return retry(_update, f"update({SENT_LOG_FILENAME})")["id"]
-        else:
-            def _create():
-                return service.files().create(
-                    body={"name": SENT_LOG_FILENAME, "parents": [tg_dir_id]},
-                    media_body=media,
-                    fields="id",
-                    supportsAllDrives=True,
-                ).execute()
-            return retry(_create, f"create({SENT_LOG_FILENAME})")["id"]
-    finally:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
 
 
 def _download_drive_audio(service, file_id: str, dest_path: Path, retry: Callable) -> None:
@@ -186,10 +129,6 @@ async def _upload_all_async(
     merge_root_id = find_or_create(service, worker_root_id, "HI_Merge_Audio", cache)
     tg_dir_id = find_or_create(service, merge_root_id, "Telegram", cache)
 
-    sent_data, sent_log_id = _load_sent_log(service, tg_dir_id, list_children, retry)
-    sent_map: Dict[str, dict] = sent_data.setdefault("sent", {})
-    playlists: Dict[str, dict] = sent_data.setdefault("playlists", {})
-
     tf_norm = (target_folder or "all").strip().lower()
     novel_folders = [
         f for f in list_children(service, tg_dir_id)
@@ -207,7 +146,6 @@ async def _upload_all_async(
         raise RuntimeError("TG_SESSION_STRING is expired or not authorized. Re-export from ~/telegram_shared/tg_session_string.txt.")
 
     uploaded = 0
-    skipped = 0
     failed = 0
     notes: List[str] = []
 
@@ -229,20 +167,13 @@ async def _upload_all_async(
                 mp3s.sort(key=lambda x: natural_sort_key(x["name"]))
 
                 hashtag = make_novel_hashtag(novel_name)
-                first_msg_id: Optional[int] = playlists.get(novel_name, {}).get("first_msg_id")
+                first_msg_id: Optional[int] = None
                 newly_sent = 0
 
                 log.info("Telegram [%s]: %d merged MP3 file(s) found | tag=%s", novel_name, len(mp3s), hashtag)
 
                 for idx, f in enumerate(mp3s, start=1):
                     fname = f["name"]
-                    key = f"{novel_name}/{fname}"
-                    if key in sent_map:
-                        skipped += 1
-                        if first_msg_id is None:
-                            first_msg_id = sent_map[key].get("msg_id")
-                        continue
-
                     local_mp3 = tmp_root / fname.replace(" ", "_")
                     try:
                         _download_drive_audio(service, f["id"], local_mp3, retry)
@@ -269,10 +200,8 @@ async def _upload_all_async(
 
                         if first_msg_id is None:
                             first_msg_id = int(msg.id)
-                        sent_map[key] = {"msg_id": int(msg.id), "file_id": f["id"]}
                         uploaded += 1
                         newly_sent += 1
-                        sent_log_id = _save_sent_log(service, tg_dir_id, sent_log_id, sent_data, retry)
                         log.info("  [%d/%d] Sent to Telegram -> %s (msg_id=%s)", idx, len(mp3s), fname, msg.id)
                     except Exception as exc:
                         failed += 1
@@ -284,7 +213,6 @@ async def _upload_all_async(
                             except OSError:
                                 pass
 
-                # Post playlist summary card if we uploaded new files and know the first msg_id
                 if newly_sent > 0 and first_msg_id:
                     s_ch, e_ch = _parse_range_from_files([x["name"] for x in mp3s])
                     first_link = build_channel_link(entity, channel_id, first_msg_id)
@@ -296,17 +224,15 @@ async def _upload_all_async(
                     )
                     try:
                         await client.send_message(entity, summary_text, link_preview=False)
-                        playlists[novel_name] = {"first_msg_id": first_msg_id, "start": s_ch, "end": e_ch}
-                        sent_log_id = _save_sent_log(service, tg_dir_id, sent_log_id, sent_data, retry)
                         log.info("  -> Posted playlist summary for '%s' (Ch %d-%d)", novel_name, s_ch, e_ch)
                     except Exception as exc:
                         log.warning("Could not post playlist summary for '%s': %s", novel_name, exc)
 
-                notes.append(f"{novel_name}: sent={newly_sent}, skipped={len(mp3s) - newly_sent}")
+                notes.append(f"{novel_name}: sent={newly_sent}")
     finally:
         await client.disconnect()
 
-    return {"uploaded": uploaded, "skipped": skipped, "failed": failed, "notes": notes}
+    return {"uploaded": uploaded, "skipped": 0, "failed": failed, "notes": notes}
 
 
 def run_send_telegram_task(
