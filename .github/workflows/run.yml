@@ -123,7 +123,8 @@ jobs:
           TELEGRAM_CHUNK_SIZE: "5"
           YOUTUBE_CHUNK_SIZE: "10"
           VIDEO_CHANNEL: "YouTube1"
-          TTS_CONCURRENCY: "10"
+          TTS_CONCURRENCY: "16"
+          CHAPTER_CONCURRENCY: "3"
         run: python -u main.py
 
       - name: Publish live output report to status branch

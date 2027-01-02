@@ -24,6 +24,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,7 +48,9 @@ DEFAULT_VOICE = "hi-IN-MadhurNeural"
 DEFAULT_RATE = "+12%"  # Matches Colab Hindi speed 112 (100 = +0%)
 DEFAULT_WORKER_ROOT_ID = "18ZMx7CsyWcP7tR91AXroU8GQHE7hwSVf"  # My Drive > worker1
 MAX_SAFE_RUNTIME_SECONDS = int(5.5 * 60 * 60)  # 5.5 hours
-MAX_CHUNK_CHARS = 4500
+MAX_CHUNK_CHARS = 1800  # Smaller chunks = more parallelism & 3-5x faster edge-tts
+DEFAULT_TTS_CONCURRENCY = 16
+DEFAULT_CHAPTER_CONCURRENCY = 3
 TTS_RETRY_DELAYS = (2, 5, 12, 20)
 DRIVE_RETRY_DELAYS = (2, 5, 10, 20)
 SHUTDOWN_BUFFER_SECONDS = 30  # Reserve time to clean up and exit cleanly
@@ -494,21 +497,35 @@ async def synthesize_chapter_to_mp3(
     voice: str,
     rate: str,
     final_mp3_path: Path,
-    chunk_concurrency: int,
+    chunk_sem: asyncio.Semaphore,
+    chapter_label: str = "",
 ) -> None:
-    """Converts cleaned chapter text to a single local MP3 using word-boundary chunking."""
+    """Converts cleaned chapter text to a single local MP3 using word-boundary chunking
+    with live per-chunk completion percentage logs."""
     chunks = split_text_chunks(text, MAX_CHUNK_CHARS)
-    chunk_sem = asyncio.Semaphore(max(1, chunk_concurrency))
+    total_chunks = len(chunks)
 
-    if len(chunks) == 1:
+    if total_chunks == 1:
         await fetch_tts_chunk(chunks[0], voice, rate, final_mp3_path, chunk_sem)
+        if chapter_label:
+            log.info("  [%s] chunk 1/1 (100%%)", chapter_label)
         return
 
-    part_files = [final_mp3_path.with_name(f"{final_mp3_path.stem}_p{i}.part") for i in range(len(chunks))]
+    done_chunks = 0
+    done_lock = asyncio.Lock()
+    part_files = [final_mp3_path.with_name(f"{final_mp3_path.stem}_p{i}.part") for i in range(total_chunks)]
+
+    async def _run_one(i: int, chunk_text: str) -> None:
+        nonlocal done_chunks
+        await fetch_tts_chunk(chunk_text, voice, rate, part_files[i], chunk_sem)
+        async with done_lock:
+            done_chunks += 1
+            pct = (done_chunks / total_chunks) * 100.0
+            if chapter_label:
+                log.info("  [%s] chunk %d/%d (%.0f%%)", chapter_label, done_chunks, total_chunks, pct)
+
     try:
-        await asyncio.gather(
-            *(fetch_tts_chunk(chunk_text, voice, rate, part_files[i], chunk_sem) for i, chunk_text in enumerate(chunks))
-        )
+        await asyncio.gather(*(_run_one(i, chunk_text) for i, chunk_text in enumerate(chunks)))
 
         with open(final_mp3_path, "wb") as outfile:
             for part_file in part_files:
@@ -545,9 +562,14 @@ def main() -> int:
     rate = normalize_rate(os.environ.get("RATE", DEFAULT_RATE))
 
     try:
-        chunk_concurrency = max(1, int(os.environ.get("TTS_CONCURRENCY", "10")))
+        chunk_concurrency = max(1, int(os.environ.get("TTS_CONCURRENCY", str(DEFAULT_TTS_CONCURRENCY))))
     except ValueError:
-        chunk_concurrency = 10
+        chunk_concurrency = DEFAULT_TTS_CONCURRENCY
+
+    try:
+        chapter_concurrency = max(1, min(6, int(os.environ.get("CHAPTER_CONCURRENCY", str(DEFAULT_CHAPTER_CONCURRENCY)))))
+    except ValueError:
+        chapter_concurrency = DEFAULT_CHAPTER_CONCURRENCY
 
     try:
         max_runtime = int(float(os.environ.get("MAX_RUNTIME_SECONDS", str(MAX_SAFE_RUNTIME_SECONDS))))
@@ -564,7 +586,14 @@ def main() -> int:
     log.info("=========================================================")
     log.info("Cloud Audiobook Controller | Task: %s", task.upper())
     log.info("Worker Root ID: %s (worker1)", worker_root_id)
-    log.info("Voice: %s | Rate: %s | Chunk Concurrency: %d", voice, rate, chunk_concurrency)
+    log.info(
+        "Voice: %s | Rate: %s | Chunk: %d chars | TTS Concurrency: %d | Parallel Chapters: %d",
+        voice,
+        rate,
+        MAX_CHUNK_CHARS,
+        chunk_concurrency,
+        chapter_concurrency,
+    )
     log.info("Target Folder: %s | Range: %s", target_folder, chapter_range_str)
     log.info("Safe runtime limit: %s", format_duration(max_runtime))
     log.info("=========================================================")
@@ -702,61 +731,108 @@ def main() -> int:
     empty_skipped = 0
     failed = 0
     stopped_early = False
+    total_pending = len(pending)
+
+    async def _run_parallel_chapters(tmp_root: Path) -> None:
+        nonlocal converted, empty_skipped, failed, stopped_early
+        chunk_sem = asyncio.Semaphore(max(1, chunk_concurrency))
+        chapter_sem = asyncio.Semaphore(max(1, chapter_concurrency))
+        folder_lock = threading.Lock()
+        stats_lock = asyncio.Lock()
+        thread_local = threading.local()
+
+        def _thread_service():
+            svc = getattr(thread_local, "service", None)
+            if svc is None:
+                svc = build_drive_service(creds)
+                thread_local.service = svc
+            return svc
+
+        def _download_sync(file_id: str) -> str:
+            return download_txt_to_memory(_thread_service(), file_id)
+
+        def _upload_sync(local_path: Path, rel_folder: str, out_name: str) -> None:
+            svc = _thread_service()
+            with folder_lock:
+                target_id = resolve_audio_folder_id(svc, audio_folder_id, rel_folder, folder_cache)
+            upload_mp3_file(svc, local_path, out_name, target_id)
+
+        async def _process_one(idx: int, task_item: ChapterTask) -> None:
+            nonlocal converted, empty_skipped, failed, stopped_early
+            async with chapter_sem:
+                elapsed = time.monotonic() - start_time
+                if elapsed >= max_runtime - SHUTDOWN_BUFFER_SECONDS:
+                    if not stopped_early:
+                        log.info(
+                            "Reached 5.5-hour safe runtime limit (%s elapsed). Stopping cleanly; next scheduled run will resume.",
+                            format_duration(elapsed),
+                        )
+                    stopped_early = True
+                    return
+
+                label = f"{task_item.rel_folder}/{task_item.file_name}" if task_item.rel_folder else task_item.file_name
+                log.info("[%d/%d] Starting: %s", idx, total_pending, label)
+
+                local_mp3 = tmp_root / f"chapter_{idx}.mp3"
+                try:
+                    raw_text = await asyncio.to_thread(_download_sync, task_item.file_id)
+                    cleaned_text = clean_chapter_text(raw_text)
+                    if not cleaned_text:
+                        log.warning("  -> Skipping empty chapter: %s", label)
+                        async with stats_lock:
+                            empty_skipped += 1
+                        return
+
+                    n_chunks = len(split_text_chunks(cleaned_text, MAX_CHUNK_CHARS))
+                    log.info("  [%s] Split into %d chunk(s) (%d chars/chunk)", task_item.file_name, n_chunks, MAX_CHUNK_CHARS)
+
+                    t0 = time.monotonic()
+                    await synthesize_chapter_to_mp3(
+                        cleaned_text,
+                        voice,
+                        rate,
+                        local_mp3,
+                        chunk_sem,
+                        chapter_label=task_item.file_name,
+                    )
+
+                    if not local_mp3.exists() or local_mp3.stat().st_size == 0:
+                        raise RuntimeError("Generated MP3 file is missing or 0 bytes.")
+
+                    size_mb = local_mp3.stat().st_size / (1024.0 * 1024.0)
+                    out_name = f"{task_item.base_name}.mp3"
+                    await asyncio.to_thread(_upload_sync, local_mp3, task_item.rel_folder, out_name)
+
+                    async with stats_lock:
+                        existing_mp3s.setdefault(task_item.rel_folder, set()).add(task_item.base_name.lower())
+                        converted += 1
+                        done_now = converted + empty_skipped + failed
+                        overall_pct = (done_now / total_pending) * 100.0 if total_pending else 100.0
+
+                    log.info(
+                        "  -> Uploaded '%s' (%.2f MB) in %.1fs | Overall: %d/%d (%.1f%%)",
+                        out_name,
+                        size_mb,
+                        time.monotonic() - t0,
+                        done_now,
+                        total_pending,
+                        overall_pct,
+                    )
+                except Exception as exc:
+                    async with stats_lock:
+                        failed += 1
+                    log.error("  -> FAILED '%s': %s", label, exc)
+                finally:
+                    if local_mp3.exists():
+                        try:
+                            local_mp3.unlink()
+                        except OSError:
+                            pass
+
+        await asyncio.gather(*(_process_one(idx, t) for idx, t in enumerate(pending, start=1)))
 
     with tempfile.TemporaryDirectory(prefix="drive_tts_") as tmp_dir:
-        tmp_root = Path(tmp_dir)
-
-        for idx, task in enumerate(pending, start=1):
-            elapsed = time.monotonic() - start_time
-            if elapsed >= max_runtime - SHUTDOWN_BUFFER_SECONDS:
-                log.info(
-                    "Reached 5.5-hour safe runtime limit (%s elapsed). Stopping cleanly; next scheduled run will resume.",
-                    format_duration(elapsed),
-                )
-                stopped_early = True
-                break
-
-            label = f"{task.rel_folder}/{task.file_name}" if task.rel_folder else task.file_name
-            log.info("[%d/%d] Processing: %s", idx, len(pending), label)
-
-            local_mp3 = tmp_root / f"chapter_{idx}.mp3"
-            try:
-                raw_text = download_txt_to_memory(service, task.file_id)
-                cleaned_text = clean_chapter_text(raw_text)
-                if not cleaned_text:
-                    log.warning("  -> Skipping empty chapter: %s", label)
-                    empty_skipped += 1
-                    continue
-
-                t0 = time.monotonic()
-                asyncio.run(synthesize_chapter_to_mp3(cleaned_text, voice, rate, local_mp3, chunk_concurrency))
-
-                if not local_mp3.exists() or local_mp3.stat().st_size == 0:
-                    raise RuntimeError("Generated MP3 file is missing or 0 bytes.")
-
-                size_kb = local_mp3.stat().st_size / 1024.0
-                target_folder_id = resolve_audio_folder_id(service, audio_folder_id, task.rel_folder, folder_cache)
-                out_name = f"{task.base_name}.mp3"
-                upload_mp3_file(service, local_mp3, out_name, target_folder_id)
-
-                existing_mp3s.setdefault(task.rel_folder, set()).add(task.base_name.lower())
-                converted += 1
-                log.info(
-                    "  -> Uploaded '%s' (%.1f KB) in %.1fs",
-                    out_name,
-                    size_kb,
-                    time.monotonic() - t0,
-                )
-            except Exception as exc:
-                failed += 1
-                log.error("  -> FAILED '%s': %s", label, exc)
-            finally:
-                # Always remove local temporary MP3 immediately to keep runner disk clean
-                if local_mp3.exists():
-                    try:
-                        local_mp3.unlink()
-                    except OSError:
-                        pass
+        asyncio.run(_run_parallel_chapters(Path(tmp_dir)))
 
     total_elapsed = format_duration(time.monotonic() - start_time)
     log.info("=========================================================")
