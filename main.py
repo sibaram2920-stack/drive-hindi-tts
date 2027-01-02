@@ -586,6 +586,7 @@ def main() -> int:
             "upload_mp3_file": upload_mp3_file,
             "extract_chapter_num": extract_chapter_num,
         }
+        deadline = start_time + max_runtime - SHUTDOWN_BUFFER_SECONDS
         if task == "scan":
             return tasks_extra.run_scan_task(service, txt_folder_id, audio_folder_id, target_folder, helpers)
         if task == "clean_dupes":
@@ -605,6 +606,31 @@ def main() -> int:
         if task == "extract_zip":
             zip_password = os.environ.get("ZIP_PASSWORD", "")
             return tasks_extra.run_extract_zip_task(service, txt_folder_id, audio_folder_id, zip_password, helpers)
+        if task == "make_video":
+            return tasks_extra.run_video_task(
+                service, audio_folder_id, target_folder, merge_dest or "YouTube1", helpers, deadline_monotonic=deadline
+            )
+        if task == "setup_worker1":
+            return tasks_extra.run_setup_worker1_task(service, txt_folder_id, audio_folder_id, helpers)
+        if task == "preview_images":
+            return tasks_extra.run_preview_images_task(
+                service, audio_folder_id, target_folder, merge_dest or "YouTube1", helpers
+            )
+        if task == "auto_pipeline":
+            tg_chunk = max(1, int(os.environ.get("TELEGRAM_CHUNK_SIZE", "5") or "5"))
+            yt_chunk = max(1, int(os.environ.get("YOUTUBE_CHUNK_SIZE", "10") or "10"))
+            yt_dest = (os.environ.get("VIDEO_CHANNEL", "YouTube1") or "YouTube1").strip()
+            return tasks_extra.run_auto_pipeline_task(
+                service,
+                txt_folder_id,
+                audio_folder_id,
+                target_folder,
+                helpers,
+                telegram_chunk_size=tg_chunk,
+                youtube_chunk_size=yt_chunk,
+                video_channel=yt_dest,
+                deadline_monotonic=deadline,
+            )
         log.error("Unknown TASK: %s", task)
         return 1
 
@@ -625,7 +651,35 @@ def main() -> int:
     log.info("Scan complete: %d total .txt | %d already done (skipped) | %d pending.", total_txt, skipped, len(pending))
 
     if not pending:
-        log.info("All chapters are already converted! Nothing to do.")
+        log.info("All chapters are already converted!")
+        auto_agent = (os.environ.get("AUTO_AGENT", "true") or "true").strip().lower() in ("1", "true", "yes", "on")
+        if auto_agent:
+            import tasks_extra
+
+            helpers = {
+                "list_children": list_children,
+                "natural_sort_key": natural_sort_key,
+                "is_temp_chunk_file": is_temp_chunk_file,
+                "drive_call_with_retry": drive_call_with_retry,
+                "find_or_create_subfolder": find_or_create_subfolder,
+                "upload_mp3_file": upload_mp3_file,
+                "extract_chapter_num": extract_chapter_num,
+            }
+            tg_chunk = max(1, int(os.environ.get("TELEGRAM_CHUNK_SIZE", "5") or "5"))
+            yt_chunk = max(1, int(os.environ.get("YOUTUBE_CHUNK_SIZE", "10") or "10"))
+            yt_dest = (os.environ.get("VIDEO_CHANNEL", "YouTube1") or "YouTube1").strip()
+            deadline = start_time + max_runtime - SHUTDOWN_BUFFER_SECONDS
+            return tasks_extra.run_auto_pipeline_task(
+                service,
+                txt_folder_id,
+                audio_folder_id,
+                target_folder,
+                helpers,
+                telegram_chunk_size=tg_chunk,
+                youtube_chunk_size=yt_chunk,
+                video_channel=yt_dest,
+                deadline_monotonic=deadline,
+            )
         return 0
 
     converted = 0
@@ -709,6 +763,40 @@ def main() -> int:
         )
     except Exception:
         pass
+
+    auto_agent = (os.environ.get("AUTO_AGENT", "true") or "true").strip().lower() in ("1", "true", "yes", "on")
+    if auto_agent and not stopped_early:
+        try:
+            import tasks_extra
+
+            helpers = {
+                "list_children": list_children,
+                "natural_sort_key": natural_sort_key,
+                "is_temp_chunk_file": is_temp_chunk_file,
+                "drive_call_with_retry": drive_call_with_retry,
+                "find_or_create_subfolder": find_or_create_subfolder,
+                "upload_mp3_file": upload_mp3_file,
+                "extract_chapter_num": extract_chapter_num,
+            }
+            tg_chunk = max(1, int(os.environ.get("TELEGRAM_CHUNK_SIZE", "5") or "5"))
+            yt_chunk = max(1, int(os.environ.get("YOUTUBE_CHUNK_SIZE", "10") or "10"))
+            yt_dest = (os.environ.get("VIDEO_CHANNEL", "YouTube1") or "YouTube1").strip()
+            deadline = start_time + max_runtime - SHUTDOWN_BUFFER_SECONDS
+            log.info("AUTO_AGENT enabled -> triggering Telegram (1-%d) + %s (1-%d) + Video pipeline...", tg_chunk, yt_dest, yt_chunk)
+            tasks_extra.run_auto_pipeline_task(
+                service,
+                txt_folder_id,
+                audio_folder_id,
+                target_folder,
+                helpers,
+                telegram_chunk_size=tg_chunk,
+                youtube_chunk_size=yt_chunk,
+                video_channel=yt_dest,
+                deadline_monotonic=deadline,
+            )
+        except Exception as exc:
+            log.error("AUTO_AGENT post-generation pipeline failed: %s", exc)
+
     return 0
 
 

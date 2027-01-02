@@ -488,7 +488,7 @@ def run_extract_zip_task(
     zip_password: str,
     helpers: dict,
 ) -> int:
-    """Extracts ZIP files from <EN_AI_Video>/zip directly into temp_txt / hindi_temp_txt."""
+    """Extracts ZIP files from <worker1>/zip directly into temp_txt / hindi_temp_txt."""
     import io
     from googleapiclient.http import MediaIoBaseDownload
 
@@ -498,7 +498,7 @@ def run_extract_zip_task(
 
     parent_id = _get_parent_folder_id(service, txt_id, retry) or _get_parent_folder_id(service, audio_id, retry)
     if not parent_id:
-        log.error("Could not find parent EN_AI_Video folder for zip extraction.")
+        log.error("Could not find parent worker1 folder for zip extraction.")
         write_report("extract_zip", "Error: Could not find parent Drive folder.")
         return 1
 
@@ -514,9 +514,9 @@ def run_extract_zip_task(
 
     zip_files = [f for f in list_children(service, zip_dir_id) if f["name"].lower().endswith(".zip")]
     if not zip_files:
-        log.info("No ZIP files found inside EN_AI_Video/zip.")
-        write_summary("### Extract ZIPs\nNo `.zip` files found in `EN_AI_Video/zip`.")
-        write_report("extract_zip", "No ZIP files found in EN_AI_Video/zip.")
+        log.info("No ZIP files found inside worker1/zip.")
+        write_summary("### Extract ZIPs\nNo `.zip` files found in `worker1/zip`.")
+        write_report("extract_zip", "No ZIP files found in worker1/zip.")
         return 0
 
     pwd_bytes = zip_password.encode("utf-8") if zip_password else None
@@ -631,4 +631,310 @@ def run_extract_zip_task(
     log.info("Extract ZIPs complete: %s", summary)
     write_summary(f"### Extract ZIPs\n{summary}")
     write_report("extract_zip", summary, rows=rows)
+    return 0
+
+
+def find_completed_novels(
+    service,
+    txt_id: str,
+    audio_id: str,
+    target_folder: str,
+    helpers: dict,
+) -> List[Tuple[str, int]]:
+    """Returns list of (rel_folder, total_chapters) for novels where ALL .txt chapters have a valid .mp3."""
+    list_children = helpers["list_children"]
+    natural_sort_key = helpers["natural_sort_key"]
+    is_temp = helpers["is_temp_chunk_file"]
+
+    txt_files = [f for f in _walk_files(service, txt_id, list_children) if f["name"].lower().endswith(".txt")]
+    audio_files = [
+        f
+        for f in _walk_files(service, audio_id, list_children)
+        if f["name"].lower().endswith(".mp3") and not is_temp(f["name"]) and int(f.get("size", 0) or 0) > 0
+    ]
+
+    txt_by_folder: Dict[str, List[str]] = {}
+    for f in txt_files:
+        if _matches_target_folder(f["rel_folder"], target_folder) and f["rel_folder"]:
+            txt_by_folder.setdefault(f["rel_folder"], []).append(os.path.splitext(f["name"])[0].lower())
+
+    mp3_by_folder: Dict[str, set] = {}
+    for f in audio_files:
+        if _matches_target_folder(f["rel_folder"], target_folder) and f["rel_folder"]:
+            mp3_by_folder.setdefault(f["rel_folder"], set()).add(os.path.splitext(f["name"])[0].lower())
+
+    completed: List[Tuple[str, int]] = []
+    for folder in sorted(txt_by_folder.keys(), key=natural_sort_key):
+        t_list = txt_by_folder[folder]
+        m_set = mp3_by_folder.get(folder, set())
+        done = sum(1 for base in t_list if base in m_set)
+        if t_list and done >= len(t_list):
+            completed.append((folder, len(t_list)))
+
+    return completed
+
+
+def run_video_task(
+    service,
+    audio_id: str,
+    target_folder: str,
+    channel_name: str,
+    helpers: dict,
+    is_en: bool = False,
+    deadline_monotonic: Optional[float] = None,
+) -> int:
+    """Runs the exact Colab-ported OpenCV + FFmpeg AI Video Batch Processor."""
+    import video_maker
+
+    log.info("Starting AI Video Batch Processor | Channel=%s | Target=%s", channel_name, target_folder)
+    result = video_maker.run_video_batch(
+        service=service,
+        audio_root_id=audio_id,
+        helpers=helpers,
+        target_folder=target_folder,
+        channel_name=channel_name,
+        is_en=is_en,
+        deadline_monotonic=deadline_monotonic,
+    )
+    summary = result["message"]
+    log.info("Video generation complete: %s", summary)
+    write_summary(f"### AI Video Generation (`{channel_name}`)\n{summary}")
+    write_report("make_video", summary)
+    return 0 if result["failed"] == 0 else 0
+
+
+def run_auto_pipeline_task(
+    service,
+    txt_id: str,
+    audio_id: str,
+    target_folder: str,
+    helpers: dict,
+    telegram_chunk_size: int = 5,
+    youtube_chunk_size: int = 10,
+    video_channel: str = "YouTube1",
+    is_en: bool = False,
+    deadline_monotonic: Optional[float] = None,
+) -> int:
+    """Autonomous Agent Pipeline for completed novels:
+    1. Detect every novel where ALL .txt chapters have been converted to .mp3 (0 pending).
+    2. Merge 1-5 chapters  -> HI_Merge_Audio/Telegram/<Novel>/
+    3. Merge 1-10 chapters -> HI_Merge_Audio/YouTube1/<Novel>/
+    4. Render MP4 videos   -> output/hindi_video/<Novel>/ (from YouTube1 merged audio)
+    """
+    import time
+    import video_maker
+
+    log.info("=========================================================")
+    log.info("AUTO-AGENT PIPELINE | Checking for completed novels...")
+    log.info("Telegram chunk: %d | YouTube1 chunk: %d | Video channel: %s", telegram_chunk_size, youtube_chunk_size, video_channel)
+    log.info("=========================================================")
+
+    completed = find_completed_novels(service, txt_id, audio_id, target_folder, helpers)
+    if not completed:
+        msg = "No fully completed novels found yet (still have pending chapters)."
+        log.info(msg)
+        write_summary(f"### Auto-Agent Pipeline\n{msg}")
+        write_report("auto_pipeline", msg)
+        return 0
+
+    rows: List[Dict[str, Any]] = []
+    notes: List[str] = []
+
+    for novel_folder, ch_count in completed:
+        if deadline_monotonic and time.monotonic() >= deadline_monotonic:
+            notes.append(f"Stopped early before '{novel_folder}' (safe runtime limit reached).")
+            break
+
+        log.info(">>> COMPLETED NOVEL DETECTED: '%s' (%d chapters)", novel_folder, ch_count)
+
+        # Step 1: Merge 1-5 -> Telegram
+        log.info("  [1/3] Merging %d-chapter parts -> HI_Merge_Audio/Telegram ...", telegram_chunk_size)
+        run_merge_task(service, audio_id, novel_folder, "all", telegram_chunk_size, "Telegram", helpers)
+
+        if deadline_monotonic and time.monotonic() >= deadline_monotonic:
+            notes.append(f"Stopped early after Telegram merge for '{novel_folder}'.")
+            break
+
+        # Step 2: Merge 1-10 -> YouTube1
+        log.info("  [2/3] Merging %d-chapter parts -> HI_Merge_Audio/%s ...", youtube_chunk_size, video_channel)
+        run_merge_task(service, audio_id, novel_folder, "all", youtube_chunk_size, video_channel, helpers)
+
+        if deadline_monotonic and time.monotonic() >= deadline_monotonic:
+            notes.append(f"Stopped early after {video_channel} merge for '{novel_folder}'.")
+            break
+
+        # Step 3: Render MP4 videos from YouTube1 folder
+        clean_novel_name = re.sub(r"_?[Cc]hapters?$", "", novel_folder.replace("/", "_"))
+        log.info("  [3/3] Rendering MP4 videos for '%s' from %s ...", clean_novel_name, video_channel)
+        vid_res = video_maker.run_video_batch(
+            service=service,
+            audio_root_id=audio_id,
+            helpers=helpers,
+            target_folder=clean_novel_name,
+            channel_name=video_channel,
+            is_en=is_en,
+            deadline_monotonic=deadline_monotonic,
+        )
+        rows.append(
+            {
+                "folder": novel_folder,
+                "txt": ch_count,
+                "mp3": ch_count,
+                "done": vid_res["rendered"],
+                "pending": vid_res["failed"],
+            }
+        )
+        notes.append(f"{novel_folder}: merged Telegram ({telegram_chunk_size}) + {video_channel} ({youtube_chunk_size}) | {vid_res['message']}")
+
+    summary = f"Auto-Agent finished for {len(completed)} completed novel(s)."
+    log.info("=========================================================")
+    log.info(summary)
+    log.info("=========================================================")
+    write_summary(f"### Auto-Agent Pipeline\n{summary}\n" + "\n".join(f"- {n}" for n in notes))
+    write_report("auto_pipeline", summary, rows=rows, notes=notes)
+    return 0
+
+
+def run_setup_worker1_task(service, txt_id: str, audio_id: str, helpers: dict) -> int:
+    """Auto-creates the exact EN_AI_Video subfolder structure inside worker1/ on Google Drive."""
+    list_children = helpers["list_children"]
+    retry = helpers["drive_call_with_retry"]
+    find_or_create = helpers["find_or_create_subfolder"]
+
+    cache: Dict[Tuple[str, str], str] = {}
+
+    # Try parent of AUDIO_FOLDER_ID or TXT_FOLDER_ID first; otherwise find/create 'worker1' in Drive root
+    worker1_id = None
+    if audio_id:
+        parent_id = _get_parent_folder_id(service, audio_id, retry)
+        if parent_id:
+            worker1_id = parent_id
+    if not worker1_id and txt_id:
+        parent_id = _get_parent_folder_id(service, txt_id, retry)
+        if parent_id:
+            worker1_id = parent_id
+    if not worker1_id:
+        worker1_id = find_or_create(service, "root", "worker1", cache)
+
+    # Check if that parent folder is literally named 'worker1'; if not, create/use 'worker1' inside Drive root
+    def _get_meta():
+        return service.files().get(fileId=worker1_id, fields="id,name", supportsAllDrives=True).execute()
+
+    meta = retry(_get_meta, f"get_meta({worker1_id})")
+    if meta.get("name", "").lower() != "worker1":
+        # Create worker1 at root so we never pollute an unrelated folder
+        worker1_id = find_or_create(service, "root", "worker1", cache)
+        log.info("Parent folder was '%s'; using Drive root folder 'worker1' (id=%s)", meta.get("name"), worker1_id)
+    else:
+        log.info("Found existing 'worker1' folder (id=%s)", worker1_id)
+
+    structure = {
+        "epub": [],
+        "zip": [],
+        "temp_txt": [],
+        "temp_audio": [],
+        "hindi_temp_txt": [],
+        "hindi_temp_audio": [],
+        "Image": [],
+        "hindi_Image": [],
+        "temp_image": [],
+        "EN_Merge_Audio": ["Telegram", "YouTube1", "YouTube2"],
+        "HI_Merge_Audio": ["Telegram", "YouTube1", "YouTube2"],
+        "output": ["english_video", "hindi_video"],
+    }
+
+    created_ids: Dict[str, str] = {"worker1": worker1_id}
+    notes: List[str] = [f"worker1 ID: {worker1_id}"]
+    rows: List[Dict[str, Any]] = []
+
+    for top_name, children in structure.items():
+        top_id = find_or_create(service, worker1_id, top_name, cache)
+        created_ids[top_name] = top_id
+        rows.append({"folder": f"worker1/{top_name}", "txt": 1, "mp3": len(children), "done": 1, "pending": 0})
+        if top_name in ("hindi_temp_txt", "hindi_temp_audio", "hindi_Image"):
+            notes.append(f"{top_name} ID: {top_id}")
+        for sub_name in children:
+            sub_id = find_or_create(service, top_id, sub_name, cache)
+            created_ids[f"{top_name}/{sub_name}"] = sub_id
+            rows.append({"folder": f"worker1/{top_name}/{sub_name}", "txt": 1, "mp3": 0, "done": 1, "pending": 0})
+
+    summary = f"worker1 setup complete: {len(rows)} folder(s) verified/created."
+    log.info(summary)
+    write_summary(f"### Setup `worker1` Folders\n{summary}\n" + "\n".join(f"- `{n}`" for n in notes))
+    write_report("setup_worker1", summary, rows=rows, notes=notes)
+    return 0
+
+
+def run_preview_images_task(
+    service,
+    audio_id: str,
+    target_folder: str,
+    channel_name: str,
+    helpers: dict,
+    is_en: bool = False,
+) -> int:
+    """Scans novel folders & previews which ones have a strict matching cover image for video rendering."""
+    import video_maker
+
+    list_children = helpers["list_children"]
+    natural_sort_key = helpers["natural_sort_key"]
+    retry = helpers["drive_call_with_retry"]
+    find_or_create = helpers["find_or_create_subfolder"]
+
+    cache: Dict[Tuple[str, str], str] = {}
+    base_dir_id = _get_parent_folder_id(service, audio_id, retry) or audio_id
+    merge_folder_name = "EN_Merge_Audio" if is_en else "HI_Merge_Audio"
+    image_folder_name = "Image" if is_en else "hindi_Image"
+    channel_name = (channel_name or "YouTube1").strip() or "YouTube1"
+
+    image_dir_id = find_or_create(service, base_dir_id, image_folder_name, cache)
+    image_items = [
+        f["name"]
+        for f in list_children(service, image_dir_id)
+        if f["mimeType"] != FOLDER_MIME and Path(f["name"]).suffix.lower() in video_maker.IMAGE_EXTS
+    ]
+    image_items.sort(key=natural_sort_key)
+
+    merge_root_id = find_or_create(service, base_dir_id, merge_folder_name, cache)
+    channel_dir_id = find_or_create(service, merge_root_id, channel_name, cache)
+    merged_novels = [f for f in list_children(service, channel_dir_id) if f["mimeType"] == FOLDER_MIME]
+
+    # Also include novels found directly in AUDIO_FOLDER_ID if not yet merged
+    raw_novels = [f for f in list_children(service, audio_id) if f["mimeType"] == FOLDER_MIME]
+
+    novel_names = sorted({f["name"] for f in merged_novels} | {f["name"] for f in raw_novels}, key=natural_sort_key)
+    tf_norm = (target_folder or "all").strip().lower()
+    if tf_norm != "all":
+        novel_names = [n for n in novel_names if n.lower() == tf_norm]
+
+    merged_map = {f["name"]: f["id"] for f in merged_novels}
+    raw_map = {f["name"]: f["id"] for f in raw_novels}
+
+    rows: List[Dict[str, Any]] = []
+    notes: List[str] = [f"Images available in worker1/{image_folder_name}/: {len(image_items)}"]
+    ready_count = 0
+    missing_count = 0
+
+    for novel in novel_names:
+        raw_count = 0
+        if novel in raw_map:
+            raw_count = sum(1 for x in list_children(service, raw_map[novel]) if x["name"].lower().endswith(".mp3"))
+        yt_count = 0
+        if novel in merged_map:
+            yt_count = sum(1 for x in list_children(service, merged_map[novel]) if x["name"].lower().endswith(".mp3"))
+
+        matched_img = video_maker.find_best_image_match(novel, image_items)
+        if matched_img:
+            ready_count += 1
+            notes.append(f"READY | {novel} -> '{matched_img}' ({yt_count} {channel_name} merged, {raw_count} single MP3)")
+            rows.append({"folder": f"{novel}  [IMG: {matched_img}]", "txt": raw_count, "mp3": yt_count, "done": 1, "pending": 0})
+        else:
+            missing_count += 1
+            notes.append(f"MISSING IMAGE | {novel} -> no match ({yt_count} {channel_name} merged, {raw_count} single MP3)")
+            rows.append({"folder": f"{novel}  [NO MATCHING IMAGE]", "txt": raw_count, "mp3": yt_count, "done": 0, "pending": 1})
+
+    summary = f"Image Match Preview ({channel_name}): {ready_count} ready | {missing_count} missing image | {len(image_items)} image file(s)"
+    log.info(summary)
+    write_summary(f"### Image Match Preview (`{channel_name}`)\n{summary}\n" + "\n".join(f"- {n}" for n in notes))
+    write_report("preview_images", summary, rows=rows, notes=notes)
     return 0

@@ -1,66 +1,46 @@
-# Google Drive Hindi Audiobook Automation (GitHub Actions)
+# Automated Hindi Audiobook & Video Agent (v2.0)
 
-Automatically converts `.txt` novel chapters stored in Google Drive into Hindi `.mp3` audiobooks using `edge-tts` and uploads them back to Google Drive — **100% in the cloud** on GitHub Actions.
+100% cloud pipeline running on GitHub Actions that automatically:
+1. Converts pending `.txt` novel chapters in Google Drive → Hindi `.mp3` using `edge-tts`.
+2. **Detects completed novels** (all `.txt` chapters have valid `.mp3` files, 0 pending).
+3. **Auto-merges dual outputs**:
+   - **1–5 chapters** → `worker1/HI_Merge_Audio/Telegram/<Novel>/Chapter 1 to 5 <Novel>.mp3`
+   - **1–10 chapters** → `worker1/HI_Merge_Audio/YouTube1/<Novel>/Chapter 1 to 10 <Novel>.mp3`
+4. **Auto-generates YouTube1 MP4 videos** using the exact headless port of your Colab **AI Video Batch Processor** (`video_maker.py`):
+   - Reads `worker1/settings.json` if present (otherwise uses the exact same `DEFAULT_SETTINGS`).
+   - Auto-matches cover images from `worker1/hindi_Image/` (`Image/` for English).
+   - Supports all **21 icon styles**, all **26 OpenCV fonts**, hollow Gaussian blur background, 16:9 / Original Ratio / Exact Original Size, shadow, boldness, scale, and X/Y position.
+   - Caches title overlay JPGs in `worker1/temp_image/`.
+   - Renders with FFmpeg (`-loop 1 -framerate 0.1 -c:v libx264 -preset ultrafast -tune stillimage -crf 18 -pix_fmt yuv420p -movflags +faststart -shortest`).
+   - Uploads final `.mp4` videos to `worker1/output/hindi_video/<Novel>/`.
 
-## Features
-- Handles **1,000+ / 5,000+ chapters** with full Google Drive API pagination.
-- Supports both flat folders and **recursive novel subfolders** (mirrors subfolder structure into the audio folder).
-- Natural chapter sorting (`Chapter 1`, `Chapter 2`, `Chapter 10` — not `1, 10, 2`).
-- Duplicate prevention (skips chapters that already have a valid `.mp3` or are covered by a merged range file like `Chapter 1 to 10 ...mp3`).
-- Matches your Colab text cleaning (`novelxplianer` → `Novel Explainer`, strips `|`, `_`, `-`, normalizes spaces) and Hindi speed (`+12%` default, configurable).
-- Word-boundary chunking (4,500 chars) + exponential backoff retries for long chapters and transient errors.
-- **5.5-hour safe timer** stops cleanly before GitHub Actions' 6-hour hard timeout and resumes automatically on the next scheduled run (`cron: '0 */6 * * *'`).
+## What's New in v2.0
+- **[video_maker.py](video_maker.py)** — Exact headless OpenCV + FFmpeg port of the Colab `AI Video Batch Processor`.
+- **Auto-Agent (`AUTO_AGENT=true` by default in `run.yml`)** — After `generate` finishes, any fully completed novel is automatically merged (1–5 Telegram + 1–10 YouTube1) and rendered into MP4 videos.
+- **New workflow tasks**:
+  - `auto_pipeline`: Run the full completed-novel agent (1–5 Telegram → 1–10 YouTube1 → MP4 videos) anytime without regenerating TTS.
+  - `make_video`: Render MP4 videos for any channel folder (`YouTube1`, `YouTube2`, `Telegram`).
+- **Updated `requirements.txt`** — Added `opencv-python-headless` and `numpy`.
+- **Updated `run.yml` & `tools.yml`** — Automatically installs `ffmpeg` on GitHub Actions runners.
 
----
-
-## Step 1: Set OAuth Consent Screen to "In Production"
-> **Important:** In Google Cloud Console → **APIs & Services → OAuth consent screen**, click **Publish App** to switch status from *Testing* to **In Production**. Otherwise your `refresh_token` will expire after **7 days**.
-
-## Step 2: Generate Permanent `token.json` (One-Time on Windows PC)
-Your Desktop App OAuth JSON is copied here as `credentials.json` (it is already in `.gitignore`).
-
-```powershell
-cd e:\editing\github
-pip install -r requirements.txt
-python generate_token.py
+## Folder Structure (Google Drive)
+```text
+worker1/
+├── settings.json                 (optional — exported from Colab UI)
+├── hindi_Image/                  (cover images auto-matched by novel name)
+├── hindi_temp_txt/<Novel>/       (input .txt chapters)
+├── hindi_temp_audio/<Novel>/     (generated single-chapter .mp3)
+├── HI_Merge_Audio/
+│   ├── Telegram/<Novel>/         (auto-merged 1-5 chapter .mp3)
+│   └── YouTube1/<Novel>/         (auto-merged 1-10 chapter .mp3)
+├── temp_image/                   (cached title overlay .jpg)
+└── output/
+    └── hindi_video/<Novel>/      (final rendered .mp4 videos)
 ```
 
-A browser window will open — sign in to the Google account that owns your Drive folders and grant access. This creates `token.json` (also in `.gitignore`).
+## Setup (Same GitHub Secrets as v1.0)
+- `DRIVE_TOKEN_JSON` — contents of your local `token.json`
+- `TXT_FOLDER_ID` — `hindi_temp_txt` folder ID
+- `AUDIO_FOLDER_ID` — `hindi_temp_audio` folder ID
 
-## Step 3: Push Project to a Private GitHub Repository
-Create a **new private GitHub repository**, then run:
-
-```powershell
-cd e:\editing\github
-git init
-git add .
-git commit -m "Initial cloud Hindi audiobook converter"
-git branch -M main
-git remote add origin https://github.com/<YOUR_USERNAME>/<YOUR_REPO>.git
-git push -u origin main
-```
-
-> `credentials.json`, `token.json`, and `control.html` are automatically excluded by `.gitignore`.
-
-## Step 4: Add GitHub Repository Secrets
-Go to your GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**, and add:
-
-| Secret Name | Value |
-|---|---|
-| `DRIVE_TOKEN_JSON` | Paste the **entire contents** of your local `token.json` |
-| `TXT_FOLDER_ID` | Your Google Drive input `.txt` folder ID (e.g., `hindi_temp_txt`) |
-| `AUDIO_FOLDER_ID` | Your Google Drive output `.mp3` folder ID (e.g., `hindi_temp_audio`) |
-
-## Step 5: Enable GitHub Actions Workflow Permissions
-Go to your repo → **Settings → Actions → General**:
-1. Under **Actions permissions**, select **Allow all actions and reusable workflows**.
-2. Under **Workflow permissions**, select **Read repository contents and packages permissions** (or **Read and write permissions**).
-3. Click **Save**.
-
-## Step 6: Control From `control.html` (Local Dashboard)
-1. Double-click `e:\editing\github\control.html` to open it in your browser.
-2. Enter your repository (`owner/repo`), branch (`main`), and a GitHub **Personal Access Token (PAT)** with **Actions (Read & Write)** permission.
-3. Optionally override `TXT Folder ID`, `Audio Folder ID`, **Voice** (`hi-IN-MadhurNeural` or `hi-IN-SwaraNeural`), and **Rate** (`+12%` or `112`).
-4. Use **Start Workflow**, **Check Latest Status**, or **Stop Running Job**.
-
-Your PAT is stored only in your browser's `localStorage`, never committed or sent anywhere except `api.github.com`.
+> Note: `credentials.json` and `token.json` are gitignored and NOT stored in this folder.
