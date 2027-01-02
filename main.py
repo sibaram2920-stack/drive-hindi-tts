@@ -50,7 +50,7 @@ DEFAULT_WORKER_ROOT_ID = "18ZMx7CsyWcP7tR91AXroU8GQHE7hwSVf"  # My Drive > worke
 MAX_SAFE_RUNTIME_SECONDS = int(5.5 * 60 * 60)  # 5.5 hours
 MAX_CHUNK_CHARS = 1800  # Smaller chunks = more parallelism & 3-5x faster edge-tts
 DEFAULT_TTS_CONCURRENCY = 16
-DEFAULT_CHAPTER_CONCURRENCY = 3
+DEFAULT_CHAPTER_CONCURRENCY = 1  # Single chapter at a time for clean sequential logs (16x parallel chunks inside each chapter)
 TTS_RETRY_DELAYS = (2, 5, 12, 20)
 DRIVE_RETRY_DELAYS = (2, 5, 10, 20)
 SHUTDOWN_BUFFER_SECONDS = 30  # Reserve time to clean up and exit cleanly
