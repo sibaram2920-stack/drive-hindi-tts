@@ -45,6 +45,7 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 
 DEFAULT_VOICE = "hi-IN-MadhurNeural"
 DEFAULT_RATE = "+12%"  # Matches Colab Hindi speed 112 (100 = +0%)
+DEFAULT_WORKER_ROOT_ID = "18ZMx7CsyWcP7tR91AXroU8GQHE7hwSVf"  # My Drive > worker1
 MAX_SAFE_RUNTIME_SECONDS = int(5.5 * 60 * 60)  # 5.5 hours
 MAX_CHUNK_CHARS = 4500
 TTS_RETRY_DELAYS = (2, 5, 12, 20)
@@ -553,15 +554,16 @@ def main() -> int:
     except ValueError:
         max_runtime = MAX_SAFE_RUNTIME_SECONDS
 
-    if not txt_folder_id and task in ("generate", "scan"):
-        log.error("Missing required environment variable: TXT_FOLDER_ID")
-        return 1
-    if not audio_folder_id:
-        log.error("Missing required environment variable: AUDIO_FOLDER_ID")
-        return 1
+    if not txt_folder_id and not os.environ.get("WORKER_ROOT_ID", "").strip() and task in ("generate", "scan"):
+        log.warning("TXT_FOLDER_ID not set — will resolve worker1/hindi_temp_txt automatically.")
+    if not audio_folder_id and not os.environ.get("WORKER_ROOT_ID", "").strip():
+        log.warning("AUDIO_FOLDER_ID not set — will resolve worker1/hindi_temp_audio automatically.")
+
+    worker_root_id = extract_folder_id(os.environ.get("WORKER_ROOT_ID", "")) or DEFAULT_WORKER_ROOT_ID
 
     log.info("=========================================================")
     log.info("Cloud Audiobook Controller | Task: %s", task.upper())
+    log.info("Worker Root ID: %s (worker1)", worker_root_id)
     log.info("Voice: %s | Rate: %s | Chunk Concurrency: %d", voice, rate, chunk_concurrency)
     log.info("Target Folder: %s | Range: %s", target_folder, chapter_range_str)
     log.info("Safe runtime limit: %s", format_duration(max_runtime))
@@ -572,6 +574,20 @@ def main() -> int:
         service = build_drive_service(creds)
     except Exception as exc:
         log.error("Google Drive authentication failed: %s", exc)
+        return 1
+
+    # Always resolve TXT_FOLDER_ID and AUDIO_FOLDER_ID strictly inside worker1
+    # (unless an explicit override was provided via workflow input)
+    os.environ["WORKER_ROOT_ID"] = worker_root_id
+    try:
+        _init_cache: Dict[Tuple[str, str], str] = {}
+        resolved_txt_id = find_or_create_subfolder(service, worker_root_id, "hindi_temp_txt", _init_cache)
+        resolved_audio_id = find_or_create_subfolder(service, worker_root_id, "hindi_temp_audio", _init_cache)
+        txt_folder_id = resolved_txt_id
+        audio_folder_id = resolved_audio_id
+        log.info("Locked to worker1 -> hindi_temp_txt=%s | hindi_temp_audio=%s", txt_folder_id, audio_folder_id)
+    except Exception as exc:
+        log.error("Failed to resolve subfolders inside worker1 (%s): %s", worker_root_id, exc)
         return 1
 
     if task != "generate":

@@ -83,6 +83,10 @@ def _matches_target_folder(rel_folder: str, target_folder: str) -> bool:
 
 
 def _get_parent_folder_id(service, folder_id: str, drive_call_with_retry) -> Optional[str]:
+    forced_root = os.environ.get("WORKER_ROOT_ID", "").strip()
+    if forced_root:
+        return forced_root
+
     def _get():
         return (
             service.files()
@@ -796,7 +800,7 @@ def run_auto_pipeline_task(
 
 
 def run_setup_worker1_task(service, txt_id: str, audio_id: str, helpers: dict) -> int:
-    """Auto-creates the exact EN_AI_Video subfolder structure inside worker1/ on Google Drive."""
+    """Auto-creates the exact worker1 subfolder structure inside worker1/ on Google Drive."""
     list_children = helpers["list_children"]
     retry = helpers["drive_call_with_retry"]
     find_or_create = helpers["find_or_create_subfolder"]

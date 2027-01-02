@@ -468,6 +468,10 @@ def _load_drive_settings(service, base_dir_id: str, list_children: Callable, ret
 
 
 def _get_parent_folder_id(service, folder_id: str, retry: Callable) -> Optional[str]:
+    forced_root = os.environ.get("WORKER_ROOT_ID", "").strip()
+    if forced_root:
+        return forced_root
+
     def _get():
         return service.files().get(fileId=folder_id, fields="parents", supportsAllDrives=True).execute()
 
