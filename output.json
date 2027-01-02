@@ -1,14 +1,14 @@
 {
   "task": "scan",
-  "updated_at": "2027-01-02T02:14:58.060291+00:00",
-  "summary": "Scan complete: 3427 TXT | 434 Completed | 2993 Pending",
+  "updated_at": "2027-01-02T03:11:08.029485+00:00",
+  "summary": "Scan complete: 3427 TXT | 477 Completed | 2950 Pending",
   "rows": [
     {
       "folder": "10000x Rewards For Every Child I Start By Marrying The Campus Queen",
       "txt": 286,
-      "mp3": 148,
-      "done": 148,
-      "pending": 138
+      "mp3": 191,
+      "done": 191,
+      "pending": 95
     },
     {
       "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
