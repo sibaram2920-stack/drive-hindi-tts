@@ -1,7 +1,36 @@
 {
-  "task": "generate",
-  "updated_at": "2027-01-02T04:49:19.514189+00:00",
-  "summary": "Converted: 274 | Already done: 286 | Empty skipped: 0 | Failed: 0 | Elapsed: 5h 29m 56s",
-  "rows": [],
+  "task": "scan",
+  "updated_at": "2027-01-02T06:07:38.897637+00:00",
+  "summary": "Scan complete: 3427 TXT | 626 Completed | 2801 Pending",
+  "rows": [
+    {
+      "folder": "10000x Rewards For Every Child I Start By Marrying The Campus Queen",
+      "txt": 286,
+      "mp3": 286,
+      "done": 286,
+      "pending": 0
+    },
+    {
+      "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
+      "txt": 286,
+      "mp3": 286,
+      "done": 286,
+      "pending": 0
+    },
+    {
+      "folder": "Lord Of The Truth",
+      "txt": 2603,
+      "mp3": 54,
+      "done": 54,
+      "pending": 2549
+    },
+    {
+      "folder": "Summoning Otherworldly Women Who Wish To Escape Their Lives",
+      "txt": 252,
+      "mp3": 0,
+      "done": 0,
+      "pending": 252
+    }
+  ],
   "notes": []
 }
