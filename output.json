@@ -1,153 +1,36 @@
 {
-  "task": "setup_worker1",
-  "updated_at": "2027-01-02T10:29:31.056828+00:00",
-  "summary": "worker1 setup complete: 20 folder(s) verified/created.",
+  "task": "extract_zip",
+  "updated_at": "2027-01-02T10:32:43.379028+00:00",
+  "summary": "Extracted 4 ZIP(s) | Uploaded 0 new file(s) | Failed: 0",
   "rows": [
     {
-      "folder": "worker1/epub",
-      "txt": 1,
+      "folder": "Lord Of The Truth",
+      "txt": 0,
       "mp3": 0,
-      "done": 1,
+      "done": 0,
       "pending": 0
     },
     {
-      "folder": "worker1/zip",
-      "txt": 1,
+      "folder": "10000x Rewards For Every Child I Start By Marrying The Campus Queen",
+      "txt": 0,
       "mp3": 0,
-      "done": 1,
+      "done": 0,
       "pending": 0
     },
     {
-      "folder": "worker1/temp_txt",
-      "txt": 1,
+      "folder": "Summoning Otherworldly Women Who Wish To Escape Their Lives",
+      "txt": 0,
       "mp3": 0,
-      "done": 1,
+      "done": 0,
       "pending": 0
     },
     {
-      "folder": "worker1/temp_audio",
-      "txt": 1,
+      "folder": "Investing In My Four Crippled Yandere Wives Get 1000x Returns",
+      "txt": 0,
       "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/hindi_temp_txt",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/hindi_temp_audio",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/Image",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/hindi_Image",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/temp_image",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/EN_Merge_Audio",
-      "txt": 1,
-      "mp3": 3,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/EN_Merge_Audio/Telegram",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/EN_Merge_Audio/YouTube1",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/EN_Merge_Audio/YouTube2",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/HI_Merge_Audio",
-      "txt": 1,
-      "mp3": 3,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/HI_Merge_Audio/Telegram",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/HI_Merge_Audio/YouTube1",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/HI_Merge_Audio/YouTube2",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/output",
-      "txt": 1,
-      "mp3": 2,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/output/english_video",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
-      "pending": 0
-    },
-    {
-      "folder": "worker1/output/hindi_video",
-      "txt": 1,
-      "mp3": 0,
-      "done": 1,
+      "done": 0,
       "pending": 0
     }
   ],
-  "notes": [
-    "worker1 ID: 18ZMx7CsyWcP7tR91AXroU8GQHE7hwSVf",
-    "hindi_temp_txt ID: 1xysbHJcxgzJ3L27hQ-bPCHLX-IHDpSCd",
-    "hindi_temp_audio ID: 1tKqZ-cAkmvb5Q-lS3NrbmUsnxbQ6mUnm",
-    "hindi_Image ID: 18QZIBM78Twi3dJpvm2mwU_Ktb5xSEESb"
-  ]
+  "notes": []
 }
