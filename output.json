@@ -1,15 +1,17 @@
 {
-  "task": "scan",
-  "updated_at": "2027-01-02T11:30:45.853440+00:00",
-  "summary": "Scan complete: 43 TXT | 15 Completed | 28 Pending",
+  "task": "auto_pipeline",
+  "updated_at": "2027-01-02T12:06:08.493472+00:00",
+  "summary": "Auto-Agent finished for 1 completed novel(s).",
   "rows": [
     {
       "folder": "The Demon Queens Disciple Is Actually The Son Of Sword Saint",
       "txt": 43,
-      "mp3": 15,
-      "done": 15,
-      "pending": 28
+      "mp3": 43,
+      "done": 5,
+      "pending": 0
     }
   ],
-  "notes": []
+  "notes": [
+    "The Demon Queens Disciple Is Actually The Son Of Sword Saint: merged Telegram (5) + YouTube1 (10) | Videos rendered: 5 | Skipped: 0 | Failed: 0"
+  ]
 }
