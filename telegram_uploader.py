@@ -149,6 +149,38 @@ async def _upload_all_async(
     failed = 0
     notes: List[str] = []
 
+    def _emit_tg_progress(
+        chapter_name: str,
+        idx: int,
+        total_files: int,
+        file_pct: float,
+        overall_pct: float,
+        message: str,
+        force: bool = False,
+    ) -> None:
+        try:
+            import main as main_mod
+
+            main_mod.publish_live_progress(
+                {
+                    "state": "telegram_uploading",
+                    "chapter_name": chapter_name,
+                    "chapter_idx": idx,
+                    "total_pending": total_files,
+                    "chunk_done": int(round(file_pct)),
+                    "chunk_total": 100,
+                    "chapter_pct": round(file_pct, 1),
+                    "overall_pct": round(min(100.0, max(0.0, overall_pct)), 1),
+                    "converted": uploaded,
+                    "skipped": 0,
+                    "failed": failed,
+                    "message": message,
+                },
+                force=force,
+            )
+        except Exception:
+            pass
+
     try:
         entity = await client.get_entity(channel_id)
         log.info("Connected to Telegram channel: %s (id=%s)", getattr(entity, "title", channel_id), channel_id)
@@ -180,6 +212,33 @@ async def _upload_all_async(
                         title_clean = os.path.splitext(fname)[0].replace(" ", "_")
                         caption = f"{hashtag}"
 
+                        size_mb = local_mp3.stat().st_size / (1024.0 * 1024.0)
+                        _emit_tg_progress(
+                            f"TG: {fname}",
+                            idx,
+                            len(mp3s),
+                            0.0,
+                            ((idx - 1) / max(1, len(mp3s))) * 100.0,
+                            f"[TG {idx}/{len(mp3s)}] Starting upload: {fname} ({size_mb:.1f} MB)",
+                            force=True,
+                        )
+
+                        def _upload_cb(current: int, total: int, _idx=idx, _fname=fname, _total_f=len(mp3s)) -> None:
+                            if total <= 0:
+                                return
+                            f_pct = (current / total) * 100.0
+                            ov_pct = (((_idx - 1) + (current / total)) / max(1, _total_f)) * 100.0
+                            cur_mb = current / (1024.0 * 1024.0)
+                            tot_mb = total / (1024.0 * 1024.0)
+                            _emit_tg_progress(
+                                f"TG: {_fname}",
+                                _idx,
+                                _total_f,
+                                f_pct,
+                                ov_pct,
+                                f"[TG {_idx}/{_total_f}] Uploading {_fname}: {cur_mb:.1f}/{tot_mb:.1f} MB ({f_pct:.0f}%)",
+                            )
+
                         for attempt in range(4):
                             try:
                                 msg = await client.send_file(
@@ -189,6 +248,7 @@ async def _upload_all_async(
                                     attributes=[DocumentAttributeAudio(duration=0, title=title_clean, performer=novel_name)],
                                     force_document=False,
                                     supports_streaming=True,
+                                    progress_callback=_upload_cb,
                                 )
                                 break
                             except FloodWaitError as fw:
@@ -202,6 +262,15 @@ async def _upload_all_async(
                             first_msg_id = int(msg.id)
                         uploaded += 1
                         newly_sent += 1
+                        _emit_tg_progress(
+                            f"TG: {fname}",
+                            idx,
+                            len(mp3s),
+                            100.0,
+                            (idx / max(1, len(mp3s))) * 100.0,
+                            f"[TG {idx}/{len(mp3s)}] Sent '{fname}' ({size_mb:.1f} MB) — 100%",
+                            force=True,
+                        )
                         log.info("  [%d/%d] Sent to Telegram -> %s (msg_id=%s)", idx, len(mp3s), fname, msg.id)
                     except Exception as exc:
                         failed += 1

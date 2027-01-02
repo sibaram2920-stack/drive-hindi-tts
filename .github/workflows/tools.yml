@@ -105,6 +105,7 @@ jobs:
           YOUTUBE_CHUNK_SIZE: "10"
           VIDEO_CHANNEL: "YouTube1"
           ZIP_PASSWORD: ${{ inputs.zip_password != '' && inputs.zip_password || secrets.ZIP_PASSWORD }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
