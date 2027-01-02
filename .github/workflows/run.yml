@@ -125,6 +125,7 @@ jobs:
           VIDEO_CHANNEL: "YouTube1"
           TTS_CONCURRENCY: "16"
           CHAPTER_CONCURRENCY: "1"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -u main.py
 
       - name: Publish live output report to status branch

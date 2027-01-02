@@ -26,6 +26,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -492,6 +494,79 @@ async def fetch_tts_chunk(
     raise last_err  # pragma: no cover
 
 
+_progress_state = {
+    "last_push": 0.0,
+    "sha": None,
+    "lock": threading.Lock(),
+}
+
+
+def publish_live_progress(payload: dict, force: bool = False) -> None:
+    """Publishes progress.json to the GitHub `status` branch via Contents API
+    so the Netlify Admin Panel shows real-time chapter & chunk progress bars.
+    Zero git checkout overhead; safe no-op when running locally."""
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not token or not repo:
+        return
+
+    now = time.monotonic()
+    with _progress_state["lock"]:
+        if not force and (now - _progress_state["last_push"]) < 3.0:
+            return
+        _progress_state["last_push"] = now
+
+    payload_copy = dict(payload)
+    payload_copy["updated_at"] = datetime.now(timezone.utc).isoformat()
+    raw_bytes = json.dumps(payload_copy, ensure_ascii=False).encode("utf-8")
+    b64_content = base64.b64encode(raw_bytes).decode("ascii")
+    api_url = f"https://api.github.com/repos/{repo}/contents/progress.json"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "drive-hindi-tts-progress",
+    }
+
+    def _do_push() -> None:
+        try:
+            sha = _progress_state.get("sha")
+            if not sha:
+                req_get = urllib.request.Request(f"{api_url}?ref=status", headers=headers, method="GET")
+                try:
+                    with urllib.request.urlopen(req_get, timeout=6) as resp:
+                        sha = json.loads(resp.read().decode("utf-8")).get("sha")
+                        _progress_state["sha"] = sha
+                except Exception:
+                    sha = None
+
+            body = {
+                "message": "Update live progress",
+                "content": b64_content,
+                "branch": "status",
+            }
+            if sha:
+                body["sha"] = sha
+
+            req_put = urllib.request.Request(
+                api_url,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="PUT",
+            )
+            with urllib.request.urlopen(req_put, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                new_sha = data.get("content", {}).get("sha")
+                if new_sha:
+                    _progress_state["sha"] = new_sha
+        except Exception:
+            # Reset sha cache on conflict/409 so next tick re-syncs cleanly
+            _progress_state["sha"] = None
+
+    threading.Thread(target=_do_push, daemon=True).start()
+
+
 async def synthesize_chapter_to_mp3(
     text: str,
     voice: str,
@@ -499,9 +574,10 @@ async def synthesize_chapter_to_mp3(
     final_mp3_path: Path,
     chunk_sem: asyncio.Semaphore,
     chapter_label: str = "",
+    progress_cb=None,
 ) -> None:
     """Converts cleaned chapter text to a single local MP3 using word-boundary chunking
-    with live per-chunk completion percentage logs."""
+    with live per-chunk completion percentage logs & callback."""
     chunks = split_text_chunks(text, MAX_CHUNK_CHARS)
     total_chunks = len(chunks)
 
@@ -509,6 +585,8 @@ async def synthesize_chapter_to_mp3(
         await fetch_tts_chunk(chunks[0], voice, rate, final_mp3_path, chunk_sem)
         if chapter_label:
             log.info("  [%s] chunk 1/1 (100%%)", chapter_label)
+        if progress_cb:
+            progress_cb(1, 1, 100.0)
         return
 
     done_chunks = 0
@@ -523,6 +601,8 @@ async def synthesize_chapter_to_mp3(
             pct = (done_chunks / total_chunks) * 100.0
             if chapter_label:
                 log.info("  [%s] chunk %d/%d (%.0f%%)", chapter_label, done_chunks, total_chunks, pct)
+            if progress_cb:
+                progress_cb(done_chunks, total_chunks, pct)
 
     try:
         await asyncio.gather(*(_run_one(i, chunk_text) for i, chunk_text in enumerate(chunks)))
@@ -786,6 +866,28 @@ def main() -> int:
                     n_chunks = len(split_text_chunks(cleaned_text, MAX_CHUNK_CHARS))
                     log.info("  [%s] Split into %d chunk(s) (%d chars/chunk)", task_item.file_name, n_chunks, MAX_CHUNK_CHARS)
 
+                    def _emit_chunk(done_c: int, total_c: int, ch_pct: float) -> None:
+                        done_all = converted + empty_skipped + failed
+                        overall_now = ((done_all + (done_c / max(1, total_c))) / max(1, total_pending)) * 100.0
+                        publish_live_progress(
+                            {
+                                "state": "running",
+                                "chapter_name": label,
+                                "chapter_idx": idx,
+                                "total_pending": total_pending,
+                                "chunk_done": done_c,
+                                "chunk_total": total_c,
+                                "chapter_pct": round(ch_pct, 1),
+                                "overall_pct": round(min(100.0, overall_now), 1),
+                                "converted": converted,
+                                "skipped": skipped,
+                                "failed": failed,
+                                "message": f"[{idx}/{total_pending}] {task_item.file_name} — chunk {done_c}/{total_c} ({ch_pct:.0f}%)",
+                            },
+                            force=(done_c == total_c),
+                        )
+
+                    _emit_chunk(0, n_chunks, 0.0)
                     t0 = time.monotonic()
                     await synthesize_chapter_to_mp3(
                         cleaned_text,
@@ -794,6 +896,7 @@ def main() -> int:
                         local_mp3,
                         chunk_sem,
                         chapter_label=task_item.file_name,
+                        progress_cb=_emit_chunk,
                     )
 
                     if not local_mp3.exists() or local_mp3.stat().st_size == 0:
@@ -808,6 +911,24 @@ def main() -> int:
                         converted += 1
                         done_now = converted + empty_skipped + failed
                         overall_pct = (done_now / total_pending) * 100.0 if total_pending else 100.0
+
+                    publish_live_progress(
+                        {
+                            "state": "running",
+                            "chapter_name": label,
+                            "chapter_idx": idx,
+                            "total_pending": total_pending,
+                            "chunk_done": n_chunks,
+                            "chunk_total": n_chunks,
+                            "chapter_pct": 100.0,
+                            "overall_pct": round(overall_pct, 1),
+                            "converted": converted,
+                            "skipped": skipped,
+                            "failed": failed,
+                            "message": f"Uploaded '{out_name}' ({size_mb:.2f} MB) | Overall: {done_now}/{total_pending} ({overall_pct:.1f}%)",
+                        },
+                        force=True,
+                    )
 
                     log.info(
                         "  -> Uploaded '%s' (%.2f MB) in %.1fs | Overall: %d/%d (%.1f%%)",
