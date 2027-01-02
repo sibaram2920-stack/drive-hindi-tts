@@ -741,6 +741,8 @@ def main() -> int:
             return tasks_extra.run_preview_images_task(
                 service, audio_folder_id, target_folder, merge_dest or "YouTube1", helpers
             )
+        if task == "send_telegram":
+            return tasks_extra.run_send_telegram_task(service, audio_folder_id, target_folder, helpers)
         if task == "auto_pipeline":
             tg_chunk = max(1, int(os.environ.get("TELEGRAM_CHUNK_SIZE", "5") or "5"))
             yt_chunk = max(1, int(os.environ.get("YOUTUBE_CHUNK_SIZE", "10") or "10"))

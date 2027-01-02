@@ -942,3 +942,19 @@ def run_preview_images_task(
     write_summary(f"### Image Match Preview (`{channel_name}`)\n{summary}\n" + "\n".join(f"- {n}" for n in notes))
     write_report("preview_images", summary, rows=rows, notes=notes)
     return 0
+
+
+def run_send_telegram_task(service, audio_id: str, target_folder: str, helpers: dict) -> int:
+    """Uploads merged 1-5 MP3s from worker1/HI_Merge_Audio/Telegram/ to Telegram channel."""
+    import telegram_uploader
+
+    retry = helpers["drive_call_with_retry"]
+    worker_root_id = _get_parent_folder_id(service, audio_id, retry) or audio_id
+    log.info("Starting Telegram Uploader | worker_root=%s | target=%s", worker_root_id, target_folder)
+    res = telegram_uploader.run_send_telegram_task(service, worker_root_id, target_folder, helpers)
+    summary = f"Telegram Upload complete: {res['uploaded']} sent | {res['skipped']} skipped | {res['failed']} failed"
+    log.info(summary)
+    notes = res.get("notes", [])
+    write_summary(f"### Send to Telegram\n{summary}\n" + "\n".join(f"- {n}" for n in notes))
+    write_report("send_telegram", summary, notes=notes)
+    return 0

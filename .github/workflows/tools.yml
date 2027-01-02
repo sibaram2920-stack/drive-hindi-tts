@@ -10,6 +10,7 @@ on:
         default: "scan"
         options:
           - scan
+          - send_telegram
           - setup_worker1
           - preview_images
           - auto_pipeline
@@ -104,6 +105,10 @@ jobs:
           YOUTUBE_CHUNK_SIZE: "10"
           VIDEO_CHANNEL: "YouTube1"
           ZIP_PASSWORD: ${{ inputs.zip_password != '' && inputs.zip_password || secrets.ZIP_PASSWORD }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
         run: python -u main.py
 
       - name: Publish live output report to status branch
