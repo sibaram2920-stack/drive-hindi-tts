@@ -1,17 +1,22 @@
 {
-  "task": "auto_pipeline",
-  "updated_at": "2027-01-02T14:21:52.169891+00:00",
-  "summary": "Auto-Agent finished for 1 completed novel(s).",
+  "task": "extract_zip",
+  "updated_at": "2027-01-02T14:31:58.137441+00:00",
+  "summary": "Extracted 2 ZIP(s) | Uploaded 59 new file(s) | Failed: 0",
   "rows": [
     {
+      "folder": "Bleach Shadows Of Destiny",
+      "txt": 59,
+      "mp3": 0,
+      "done": 59,
+      "pending": 0
+    },
+    {
       "folder": "The Demon Queens Disciple Is Actually The Son Of Sword Saint",
-      "txt": 43,
-      "mp3": 43,
+      "txt": 0,
+      "mp3": 0,
       "done": 0,
       "pending": 0
     }
   ],
-  "notes": [
-    "The Demon Queens Disciple Is Actually The Son Of Sword Saint: merged Telegram (5) + YouTube1 (10) | Videos rendered: 0 | Skipped: 5 | Failed: 0 | Telegram: sent=1, failed=0"
-  ]
+  "notes": []
 }
