@@ -1,14 +1,14 @@
 {
   "task": "scan",
-  "updated_at": "2027-01-02T10:57:11.819310+00:00",
-  "summary": "Scan complete: 43 TXT | 0 Completed | 43 Pending",
+  "updated_at": "2027-01-02T11:01:37.807282+00:00",
+  "summary": "Scan complete: 43 TXT | 2 Completed | 41 Pending",
   "rows": [
     {
       "folder": "The Demon Queens Disciple Is Actually The Son Of Sword Saint",
       "txt": 43,
-      "mp3": 0,
-      "done": 0,
-      "pending": 43
+      "mp3": 2,
+      "done": 2,
+      "pending": 41
     }
   ],
   "notes": []
