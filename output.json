@@ -1,7 +1,153 @@
 {
-  "task": "generate",
-  "updated_at": "2027-01-02T10:19:32.053244+00:00",
-  "summary": "Converted: 172 | Already done: 560 | Empty skipped: 0 | Failed: 11 | Elapsed: 5h 29m 52s",
-  "rows": [],
-  "notes": []
+  "task": "setup_worker1",
+  "updated_at": "2027-01-02T10:29:31.056828+00:00",
+  "summary": "worker1 setup complete: 20 folder(s) verified/created.",
+  "rows": [
+    {
+      "folder": "worker1/epub",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/zip",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/temp_txt",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/temp_audio",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/hindi_temp_txt",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/hindi_temp_audio",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/Image",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/hindi_Image",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/temp_image",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/EN_Merge_Audio",
+      "txt": 1,
+      "mp3": 3,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/EN_Merge_Audio/Telegram",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/EN_Merge_Audio/YouTube1",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/EN_Merge_Audio/YouTube2",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/HI_Merge_Audio",
+      "txt": 1,
+      "mp3": 3,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/HI_Merge_Audio/Telegram",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/HI_Merge_Audio/YouTube1",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/HI_Merge_Audio/YouTube2",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/output",
+      "txt": 1,
+      "mp3": 2,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/output/english_video",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    },
+    {
+      "folder": "worker1/output/hindi_video",
+      "txt": 1,
+      "mp3": 0,
+      "done": 1,
+      "pending": 0
+    }
+  ],
+  "notes": [
+    "worker1 ID: 18ZMx7CsyWcP7tR91AXroU8GQHE7hwSVf",
+    "hindi_temp_txt ID: 1xysbHJcxgzJ3L27hQ-bPCHLX-IHDpSCd",
+    "hindi_temp_audio ID: 1tKqZ-cAkmvb5Q-lS3NrbmUsnxbQ6mUnm",
+    "hindi_Image ID: 18QZIBM78Twi3dJpvm2mwU_Ktb5xSEESb"
+  ]
 }
