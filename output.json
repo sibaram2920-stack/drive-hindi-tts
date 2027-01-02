@@ -1,7 +1,17 @@
 {
-  "task": "merge",
-  "updated_at": "2027-01-02T14:12:21.668007+00:00",
-  "summary": "Created 0 merged file(s) inside HI_Merge_Audio/YouTube1.",
-  "rows": [],
-  "notes": []
+  "task": "auto_pipeline",
+  "updated_at": "2027-01-02T14:21:52.169891+00:00",
+  "summary": "Auto-Agent finished for 1 completed novel(s).",
+  "rows": [
+    {
+      "folder": "The Demon Queens Disciple Is Actually The Son Of Sword Saint",
+      "txt": 43,
+      "mp3": 43,
+      "done": 0,
+      "pending": 0
+    }
+  ],
+  "notes": [
+    "The Demon Queens Disciple Is Actually The Son Of Sword Saint: merged Telegram (5) + YouTube1 (10) | Videos rendered: 0 | Skipped: 5 | Failed: 0 | Telegram: sent=1, failed=0"
+  ]
 }
