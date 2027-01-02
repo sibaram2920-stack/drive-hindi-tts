@@ -752,7 +752,7 @@ def run_auto_pipeline_task(
         log.info(">>> COMPLETED NOVEL DETECTED: '%s' (%d chapters)", novel_folder, ch_count)
 
         # Step 1: Merge 1-5 -> Telegram
-        log.info("  [1/3] Merging %d-chapter parts -> HI_Merge_Audio/Telegram ...", telegram_chunk_size)
+        log.info("  [1/4] Merging %d-chapter parts -> HI_Merge_Audio/Telegram ...", telegram_chunk_size)
         run_merge_task(service, audio_id, novel_folder, "all", telegram_chunk_size, "Telegram", helpers)
 
         if deadline_monotonic and time.monotonic() >= deadline_monotonic:
@@ -760,16 +760,16 @@ def run_auto_pipeline_task(
             break
 
         # Step 2: Merge 1-10 -> YouTube1
-        log.info("  [2/3] Merging %d-chapter parts -> HI_Merge_Audio/%s ...", youtube_chunk_size, video_channel)
+        log.info("  [2/4] Merging %d-chapter parts -> HI_Merge_Audio/%s ...", youtube_chunk_size, video_channel)
         run_merge_task(service, audio_id, novel_folder, "all", youtube_chunk_size, video_channel, helpers)
 
         if deadline_monotonic and time.monotonic() >= deadline_monotonic:
             notes.append(f"Stopped early after {video_channel} merge for '{novel_folder}'.")
             break
 
-        # Step 3: Render MP4 videos from YouTube1 folder
+        # Step 3: Render MP4 videos from YouTube1 folder (strict matching cover image)
         clean_novel_name = re.sub(r"_?[Cc]hapters?$", "", novel_folder.replace("/", "_"))
-        log.info("  [3/3] Rendering MP4 videos for '%s' from %s ...", clean_novel_name, video_channel)
+        log.info("  [3/4] Rendering MP4 videos for '%s' from %s ...", clean_novel_name, video_channel)
         vid_res = video_maker.run_video_batch(
             service=service,
             audio_root_id=audio_id,
@@ -779,6 +779,27 @@ def run_auto_pipeline_task(
             is_en=is_en,
             deadline_monotonic=deadline_monotonic,
         )
+
+        # Step 4: Send merged 1-5 MP3s to Telegram channel (after merges & video are saved)
+        tg_summary = "skipped (Telegram secrets not set)"
+        if os.environ.get("TG_API_ID", "").strip() and os.environ.get("TG_API_HASH", "").strip() and os.environ.get("TG_SESSION_STRING", "").strip():
+            if deadline_monotonic and time.monotonic() >= deadline_monotonic:
+                notes.append(f"Stopped early before Telegram upload for '{novel_folder}'.")
+                break
+            log.info("  [4/4] Sending '%s' (1-%d merged MP3s) to Telegram...", clean_novel_name, telegram_chunk_size)
+            try:
+                import telegram_uploader
+
+                worker_root_id = _get_parent_folder_id(service, audio_id, helpers["drive_call_with_retry"]) or audio_id
+                tg_res = telegram_uploader.run_send_telegram_task(service, worker_root_id, clean_novel_name, helpers)
+                tg_summary = f"sent={tg_res['uploaded']}, failed={tg_res['failed']}"
+                log.info("  [4/4] Telegram complete for '%s': %s", clean_novel_name, tg_summary)
+            except Exception as exc:
+                tg_summary = f"error: {exc}"
+                log.error("  [4/4] Telegram upload failed for '%s': %s", clean_novel_name, exc)
+        else:
+            log.warning("  [4/4] Skipping Telegram upload — TG_API_ID/TG_API_HASH/TG_SESSION_STRING not configured.")
+
         rows.append(
             {
                 "folder": novel_folder,
@@ -788,7 +809,10 @@ def run_auto_pipeline_task(
                 "pending": vid_res["failed"],
             }
         )
-        notes.append(f"{novel_folder}: merged Telegram ({telegram_chunk_size}) + {video_channel} ({youtube_chunk_size}) | {vid_res['message']}")
+        notes.append(
+            f"{novel_folder}: merged Telegram ({telegram_chunk_size}) + {video_channel} ({youtube_chunk_size}) | "
+            f"{vid_res['message']} | Telegram: {tg_summary}"
+        )
 
     summary = f"Auto-Agent finished for {len(completed)} completed novel(s)."
     log.info("=========================================================")

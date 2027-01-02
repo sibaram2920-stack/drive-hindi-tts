@@ -126,6 +126,10 @@ jobs:
           TTS_CONCURRENCY: "16"
           CHAPTER_CONCURRENCY: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
         run: python -u main.py
 
       - name: Publish live output report to status branch
